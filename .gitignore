@@ -1,0 +1,21 @@
+# Data, MLflow store and records produced by `parity corpus build` / `parity reference`
+artifacts/
+mlruns/
+mlartifacts/
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors
+.vscode/
+.idea/

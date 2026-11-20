@@ -1,0 +1,105 @@
+[project]
+name = "serving-parity"
+version = "0.0.1"
+description = "Decision-level differential testing of model serving: does the model you serve make the same decisions as the model you validated?"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ahmed Abolfadl" }]
+requires-python = ">=3.11,<3.13"
+keywords = ["mlops", "kserve", "kubeflow", "mlflow", "model-serving", "differential-testing"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = [
+  "lightgbm>=4.6",
+  "mlflow>=3.15,<4",
+  "numpy>=2.0",
+  "pandas>=2.2",
+  "pyarrow>=15",
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "rich>=13",
+  "scikit-learn>=1.5",
+  "typer>=0.12",
+  "xgboost>=2.1",
+]
+
+[project.optional-dependencies]
+# The two transformer classifiers. CPU-only torch comes from the PyTorch CPU index (see below).
+text = ["huggingface-hub>=0.26", "torch>=2.9", "transformers>=4.57"]
+
+[project.scripts]
+parity = "parity.cli:app"
+
+[project.urls]
+Repository = "https://github.com/aabolfadl/parity"
+
+[dependency-groups]
+dev = ["pyright>=1.1.400", "pytest>=8.3", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/parity"]
+
+# ---------------------------------------------------------------------------
+# The reference environment.
+#
+# The model libraries are pinned to the exact versions locked inside the KServe 0.17.0
+# runtimes that Charmed Kubeflow deploys by default (kserve-controller charm,
+# default-custom-images.json, November 2026), and MLflow to the version the mlflow-server
+# charm runs. A careful team trains with the versions it serves with, so RQ1 measures
+# what is left once versions are aligned; version skew is a separate, controlled factor.
+# Sources and the full table: docs/corpus.md.
+# ---------------------------------------------------------------------------
+[tool.uv]
+constraint-dependencies = [
+  "scikit-learn==1.5.2", # kserve/python/sklearnserver/uv.lock @ v0.17.0
+  "xgboost==2.1.4",      # kserve/python/xgbserver/uv.lock @ v0.17.0
+  "lightgbm==4.6.0",     # kserve/python/lgbserver/uv.lock @ v0.17.0
+  "numpy==2.2.4",        # all three runtimes
+  "scipy==1.15.2",
+  "pandas==2.2.3",
+  "mlflow==3.15.1",      # canonical/mlflow-operator metadata.yaml (charmedkubeflow/mlflow:3.15.1)
+  "torch==2.9.1",        # kserve/python/huggingfaceserver/uv.lock @ v0.17.0
+  "transformers==4.57.1",
+  "tokenizers==0.22.1",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "NPY", "PTH", "C4", "PIE", "RET"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+reportMissingTypeStubs = false
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["slow: trains real models (deselect with -m 'not slow')"]
+filterwarnings = ["ignore::DeprecationWarning"]

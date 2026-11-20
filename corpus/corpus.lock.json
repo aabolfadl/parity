@@ -1,0 +1,142 @@
+{
+  "tabular": {
+    "adult": {
+      "openml_id": 1590,
+      "openml_version": 2,
+      "openml_md5": "bb6510925e5d4b23d136715febb2cdf5",
+      "rows": 48842,
+      "features": 14,
+      "categorical_features": 8,
+      "missing_cells": 6465,
+      "rows_with_missing": 3620,
+      "positive_rate": 0.239282,
+      "encoded_sha256": "8a2e97f8f05200be8f6a2fa30f2f4fdf50273ed472b4db076eed3ba2c657612f",
+      "split_sizes": [
+        29305,
+        9768,
+        9769
+      ],
+      "golden_rows": 5000,
+      "golden_ids_sha256": "0a290ce0fa25863412e6422720d041140dcebbc29070c6ba54d3643dd46f55c5"
+    },
+    "bank-marketing": {
+      "openml_id": 46910,
+      "openml_version": 10,
+      "openml_md5": "75c124340aed0a1ce542c51c68489418",
+      "rows": 45211,
+      "features": 13,
+      "categorical_features": 8,
+      "missing_cells": 0,
+      "rows_with_missing": 0,
+      "positive_rate": 0.116985,
+      "encoded_sha256": "6fe3e6c1a326bf8fa2f490cde2cbaf388c1a9485557cd13d3c8fb9740245dc8a",
+      "split_sizes": [
+        27126,
+        9042,
+        9043
+      ],
+      "golden_rows": 5000,
+      "golden_ids_sha256": "780d0c121b6c624b01973ded42abc0ae1b1b05875a9d1eee23fc5efee94e2c68"
+    },
+    "credit-default": {
+      "openml_id": 46919,
+      "openml_version": 1,
+      "openml_md5": "14af3e5dd1fa9af94c8d0f34c0068711",
+      "rows": 30000,
+      "features": 23,
+      "categorical_features": 3,
+      "missing_cells": 0,
+      "rows_with_missing": 0,
+      "positive_rate": 0.2212,
+      "encoded_sha256": "e0c5999a5240ce5ade805996fc7769c0f2f4dad362402c9267330421ae7a762f",
+      "split_sizes": [
+        18000,
+        6000,
+        6000
+      ],
+      "golden_rows": 5000,
+      "golden_ids_sha256": "fc84b3281a0ffd09f6df8b9e6befe3d4ad5bb17828d7146aad73dbb7515f5c7f"
+    },
+    "credit-g": {
+      "openml_id": 46918,
+      "openml_version": 5,
+      "openml_md5": "4a6d9d5ac9ef10ced7b8c5b499499c26",
+      "rows": 1000,
+      "features": 20,
+      "categorical_features": 13,
+      "missing_cells": 0,
+      "rows_with_missing": 0,
+      "positive_rate": 0.3,
+      "encoded_sha256": "52ad1cab4e4b4dc47ccd7811bd51efdbde992065df32a3290ffde044a9df90df",
+      "split_sizes": [
+        600,
+        200,
+        200
+      ],
+      "golden_rows": 200,
+      "golden_ids_sha256": "a9d73aea2814ba4fd4097de6518a50b024a81e8ea42e9344efe85c393b75096c"
+    },
+    "creditcard-fraud": {
+      "openml_id": 1597,
+      "openml_version": 1,
+      "openml_md5": "178bcf9bb1f31a3dfe12d0e577884add",
+      "rows": 284807,
+      "features": 29,
+      "categorical_features": 0,
+      "missing_cells": 0,
+      "rows_with_missing": 0,
+      "positive_rate": 0.001727,
+      "encoded_sha256": "0f342c9088313822b31a63bc477237bd722d70f525abeb81e08fe7307d791a22",
+      "split_sizes": [
+        170884,
+        56961,
+        56962
+      ],
+      "golden_rows": 56962,
+      "golden_ids_sha256": "51aed6ca3f3fb375cebc106baeb14271c355ff657384dafb79d889a05b79ebf1"
+    },
+    "give-me-some-credit": {
+      "openml_id": 46929,
+      "openml_version": 1,
+      "openml_md5": "6d013a631b97b13d5372f097697e25a1",
+      "rows": 150000,
+      "features": 10,
+      "categorical_features": 0,
+      "missing_cells": 33655,
+      "rows_with_missing": 29731,
+      "positive_rate": 0.06684,
+      "encoded_sha256": "f4ffc632ed911a326c962a24d4cd3e545ecfc56c57b83b75fb3cc7bf878839cd",
+      "split_sizes": [
+        90000,
+        30000,
+        30000
+      ],
+      "golden_rows": 5000,
+      "golden_ids_sha256": "297df758214d1b777225857c5cffe33c4457537db5ba08dfb871132e28bc3e9e"
+    }
+  },
+  "text": {
+    "mnli-deberta-xsmall": {
+      "dataset_repo": "nyu-mll/glue",
+      "dataset_revision": "bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c",
+      "dataset_file": "mnli/validation_matched-00000-of-00001.parquet",
+      "file_sha256": "7f918c09d9c35446b8e8f06a5672f8ab704e2897fecbf52e2e154141f3d7c421",
+      "rows": 9815,
+      "golden_rows": 1000,
+      "golden_ids_sha256": "5679780c56fefe7efe34b00574e1dbe5ca038b6e54d1faba0fa7d8646793b14b",
+      "model": "cross-encoder/nli-deberta-v3-xsmall",
+      "model_revision": "a150876415327c80daeff35ca6f68f5ed8cf5c24"
+    },
+    "sst2-distilbert": {
+      "dataset_repo": "nyu-mll/glue",
+      "dataset_revision": "bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c",
+      "dataset_file": "sst2/validation-00000-of-00001.parquet",
+      "file_sha256": "a1371f3b3a7b0bcefa8388799a9359dc3ce76c349cc0079507a7991364fd2a9b",
+      "rows": 872,
+      "golden_rows": 872,
+      "golden_ids_sha256": "0f69fb2244d96d009a62fe740582122699d319ad43841c1d535f9f33fed97801",
+      "model": "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
+      "model_revision": "714eb0fa89d2f80546fda750413ed43d93601a13"
+    }
+  }
+}

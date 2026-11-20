@@ -1,0 +1,102 @@
+# The parity corpus: every model and golden set the study replays through the serving paths.
+#
+# Why these datasets and models: docs/corpus.md (literature, licences, coverage).
+# Exact content hashes of what this file produces: corpus/corpus.lock.json.
+version: 1
+seed: 20261121
+
+# Stratified split of every tabular dataset. The calibration split chooses thresholds;
+# the golden set is drawn from the test split, so no golden row was seen in training
+# or in threshold selection.
+splits: { train: 0.6, calibration: 0.2, test: 0.2 }
+
+# Defaults, overridable per dataset.
+golden_rows: 5000 # capped at the size of the test split
+cost_ratio: 5.0 # c_FN / c_FP for the cost-optimal threshold (an assumption unless a dataset documents one)
+
+# The five model families every tabular dataset gets. The baselines of TabArena (2025) and
+# Grinsztajn et al. (2022) that have a KServe model server. CatBoost has none, so it is out.
+models: [lr, rf, hgb, xgb, lgbm]
+
+datasets:
+  - name: credit-g
+    openml_id: 46918
+    target: good_or_bad_customer
+    positive: bad
+    cost_ratio: 5.0
+    cost_source: "Statlog German Credit documentation: a bad customer accepted costs 5, a good one rejected costs 1"
+    licence: CC BY 4.0
+    source: "Hofmann (1994), UCI Statlog German Credit; TabArena-v0.1 curated version"
+    why: "Small, categorical-heavy credit decision with a published cost matrix, so the cost-optimal threshold is not an assumption."
+
+  - name: bank-marketing
+    openml_id: 46910
+    target: SubscribeTermDeposit
+    positive: "yes"
+    licence: CC BY 4.0
+    source: "Moro, Cortez and Rita (2014); TabArena-v0.1 curated version (call duration removed: it leaks the label)"
+    why: "Marketing campaign with a natural contact budget; mixed categorical and integer features; 11.7% positives."
+
+  - name: credit-default
+    openml_id: 46919
+    target: DefaultOnPaymentNextMonth
+    positive: "Yes"
+    licence: CC BY 4.0
+    source: "Yeh and Lien (2009), default of credit card clients (Taiwan); TabArena-v0.1 curated version"
+    why: "Credit-risk decision with wide integer-valued features (bill and payment amounts) and 22% positives."
+
+  - name: give-me-some-credit
+    openml_id: 46929
+    target: FinancialDistressNextTwoYears
+    positive: "Yes"
+    licence: Public (OpenML); Kaggle competition data, results only, no rows redistributed
+    source: "Kaggle 'Give Me Some Credit' (2011); TabArena-v0.1 curated version"
+    why: "Continuous ratio features and numeric missing values (20% of rows): how a NaN travels over JSON is a serving question."
+
+  - name: adult
+    openml_id: 1590
+    target: class
+    positive: ">50K"
+    licence: CC BY 4.0 (UCI)
+    source: "Kohavi (1996), UCI Adult"
+    why: "The most-used tabular benchmark (fairness and predictive-multiplicity work); missing values in categorical columns."
+
+  - name: creditcard-fraud
+    openml_id: 1597
+    target: Class
+    positive: "1"
+    golden_rows: all # the whole test split (~57k rows, ~98 frauds): alert-budget analysis needs the positives
+    licence: DbCL v1.0 (Kaggle); Public (OpenML)
+    source: "Dal Pozzolo et al. (2015), Worldline and ULB Machine Learning Group"
+    why: "The standard fraud baseline: 0.17% positives, alert-budget decisions, continuous PCA features (the most float-sensitive inputs). The public stand-in for KONTOGRAPH."
+
+# Two transformer classifiers, served later by KServe's huggingfaceserver (CPU).
+# Models and data are pinned to Hugging Face commit SHAs.
+text:
+  - name: sst2-distilbert
+    model: distilbert/distilbert-base-uncased-finetuned-sst-2-english
+    model_revision: 714eb0fa89d2f80546fda750413ed43d93601a13
+    dataset_repo: nyu-mll/glue
+    dataset_revision: bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c
+    dataset_file: sst2/validation-00000-of-00001.parquet
+    text_fields: [sentence]
+    label_field: label
+    labels: [negative, positive] # GLUE SST-2 label ids
+    golden_rows: all # 872 sentences
+    licence: Apache-2.0 (model); GLUE SST-2 (rows not redistributed)
+    source: "Sanh et al. (2019) DistilBERT; Socher et al. (2013) SST; Wang et al. (2019) GLUE"
+    why: "KServe's own huggingfaceserver example model; single-sentence classification."
+
+  - name: mnli-deberta-xsmall
+    model: cross-encoder/nli-deberta-v3-xsmall
+    model_revision: a150876415327c80daeff35ca6f68f5ed8cf5c24
+    dataset_repo: nyu-mll/glue
+    dataset_revision: bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c
+    dataset_file: mnli/validation_matched-00000-of-00001.parquet
+    text_fields: [premise, hypothesis]
+    label_field: label
+    labels: [entailment, neutral, contradiction] # GLUE MNLI label ids
+    golden_rows: 1000
+    licence: Apache-2.0 (model); MultiNLI (rows not redistributed)
+    source: "He et al. (2021) DeBERTaV3; Williams et al. (2018) MultiNLI"
+    why: "NLI cross-encoder, the backbone of hallucination and factual-consistency detectors; sentence pairs and a SentencePiece tokenizer stress pre-processing."
