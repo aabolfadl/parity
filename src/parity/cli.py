@@ -273,5 +273,47 @@ def serve_cmd(
     )
 
 
+@app.command("compare")
+def compare_cmd(
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    out: Annotated[
+        Path, typer.Option("--out", "-o", help="Where the CSVs and tables.md go.")
+    ] = Path("results/serving"),
+) -> None:
+    """Compare every served run with the reference and write the tables."""
+    import pandas as pd
+
+    from parity import compare, tables
+
+    ws = Workspace(workdir)
+    cmp = compare.run(ws)
+    if cmp.empty:
+        raise typer.BadParameter("no served runs yet: run `parity serve` first")
+    agree = compare.images_agree(ws)
+    compat_path = ws.root / "compat" / "compatibility.csv"
+    compat = pd.read_csv(compat_path) if compat_path.exists() else None
+    path = tables.write(ws, cmp, agree, compat, out)
+
+    table = Table(title="Served runs by tier")
+    for col in ("tier", "factor", "runs", "bit-identical", "divergent", "rows refused"):
+        table.add_column(col, justify="left" if col in ("tier", "factor") else "right")
+    labelled = cmp.fillna({"config_factor": "-"})
+    for tier, factor in sorted(set(zip(labelled["tier"], labelled["config_factor"], strict=True))):
+        g = labelled.loc[(labelled["tier"] == tier) & (labelled["config_factor"] == factor)]
+        # Score runs: every score bit-identical. Label runs: every label equals predict().
+        same = g["rows_differing"].where(g["output_kind"] != "label", g["label_vs_predict_rows"])
+        identical = int(((same == 0) & (g["rows_failed"] == 0)).sum())
+        table.add_row(
+            str(tier),
+            str(factor),
+            str(len(g)),
+            str(identical),
+            str(int(g["divergent"].sum())),
+            f"{int(g['rows_failed'].sum()):,}",
+        )
+    console.print(table)
+    console.print(f"Tables: [cyan]{path}[/]")
+
+
 if __name__ == "__main__":
     app()
