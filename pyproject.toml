@@ -101,5 +101,8 @@ venv = ".venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
-markers = ["slow: trains real models (deselect with -m 'not slow')"]
+markers = [
+  "slow: trains real models (deselect with -m 'not slow')",
+  "docker: runs KServe model servers in Docker (skipped if the image is not present)",
+]
 filterwarnings = ["ignore::DeprecationWarning"]
