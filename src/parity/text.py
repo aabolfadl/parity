@@ -177,7 +177,7 @@ def _logits(model: Any, tokenizer: Any, rows: list[tuple[str, ...]]) -> NDArray[
 def run_reference(record: ModelRecord, ws: Workspace, repeat: int) -> dict[str, Any]:
     import torch  # pyright: ignore[reportMissingImports]
 
-    from parity.reference import bitwise_differences
+    from parity.numerics import bitwise_differences
 
     schema = json.loads((ws.corpus_dir(record.dataset) / "schema.json").read_text())
     golden = pd.read_parquet(record.golden_path)

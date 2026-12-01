@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from parity import build, datasets, models, reference
+from parity import build, datasets, models, numerics, reference
 from parity.config import MODEL_KINDS, Corpus, ModelKind, TabularDataset
 from parity.workspace import Workspace
 
@@ -51,7 +51,7 @@ def test_reference_scores_are_bit_identical(
     recorded = pd.read_parquet(ws.reference_dir(spec.name) / f"{kind}.parquet")
     assert recorded["row_id"].tolist() == sp.golden.tolist()
     got = recorded["score"].to_numpy().astype(expected.dtype)
-    assert reference.bitwise_differences(got, expected) == 0
+    assert numerics.bitwise_differences(got, expected) == 0
 
     # Decisions are exactly score >= frozen threshold.
     assert record.thresholds is not None
@@ -77,17 +77,17 @@ def test_ulp_distance(dtype: type) -> None:
     x = np.array([0.0, 0.1, 1.0, -0.5, 1e-30], dtype=dtype)
     up = np.nextafter(x, np.array(np.inf, dtype=dtype))
     up2 = np.nextafter(up, np.array(np.inf, dtype=dtype))
-    assert reference.ulp_distance(x, x).tolist() == [0] * 5
-    assert reference.ulp_distance(x, up).tolist() == [1] * 5
-    assert reference.ulp_distance(up2, x).tolist() == [2] * 5
+    assert numerics.ulp_distance(x, x).tolist() == [0] * 5
+    assert numerics.ulp_distance(x, up).tolist() == [1] * 5
+    assert numerics.ulp_distance(up2, x).tolist() == [2] * 5
     # Across zero: the smallest positive and smallest negative subnormals are 2 ULP apart.
     tiny = np.array([np.nextafter(dtype(0), dtype(1))], dtype=dtype)
-    assert reference.ulp_distance(tiny, -tiny).tolist() == [2]
+    assert numerics.ulp_distance(tiny, -tiny).tolist() == [2]
 
 
 def test_bitwise_differences_sees_one_ulp() -> None:
     a = np.array([0.25, 0.5], dtype=np.float32)
     b = a.copy()
     b[1] = np.nextafter(b[1], np.float32(1))
-    assert reference.bitwise_differences(a, a.copy()) == 0
-    assert reference.bitwise_differences(a, b) == 1
+    assert numerics.bitwise_differences(a, a.copy()) == 0
+    assert numerics.bitwise_differences(a, b) == 1
