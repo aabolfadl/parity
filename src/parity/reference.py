@@ -237,7 +237,9 @@ def write_summary(ws: Workspace, results: list[dict[str, Any]]) -> Path:
     path = ws.root / "reference" / "summary.csv"
     new = pd.DataFrame(summary_rows(results))
     if path.exists():
-        old = pd.read_csv(path)
+        # round_trip: the default parser drops the last digit of a float64 (thresholds!).
+        # pandas-stubs omit "round_trip", which pandas 2.2 accepts.
+        old = pd.read_csv(path, float_precision="round_trip")  # pyright: ignore[reportArgumentType, reportCallIssue]
         keys = set(zip(new["dataset"], new["model"], strict=True))
         keep = [(d, m) not in keys for d, m in zip(old["dataset"], old["model"], strict=True)]
         new = pd.DataFrame(pd.concat([old.loc[keep], new], ignore_index=True))
