@@ -22,8 +22,11 @@ parity replays a fixed validation set through every path a model can take to pro
 It reports where decisions differ, why, and what that would cost. It will ship the check as a
 Kubeflow Pipelines gate that runs before a model is promoted.
 
-> **Status: week 1 of 7.** The corpus and the reference path work. The serving paths, the
-> comparator, the gate and the preprint (arXiv, 28 December 2026) are next. See the
+> **Status: week 2 of 7.** The corpus, the reference path, the container harness (KServe's
+> upstream images and Canonical's rocks, V1 and V2) and the comparator work, and the first
+> tables are in [results/serving/](results/serving/tables.md). The method is fixed in
+> [docs/design.md](docs/design.md). Next: KServe on Charmed Kubeflow, MLServer and
+> huggingfaceserver, then the gate and the preprint (arXiv, 28 December 2026). See the
 > [roadmap](#roadmap).
 
 ## Quick start
@@ -32,6 +35,8 @@ Kubeflow Pipelines gate that runs before a model is promoted.
 uv sync                                    # Python 3.11, versions pinned to the KServe 0.17 runtimes
 uv run parity corpus build -d credit-g     # fetch, train 5 models, choose thresholds, log to MLflow
 uv run parity reference -d credit-g        # reload every artifact and record scores and decisions
+uv run parity serve -d credit-g            # replay through KServe's servers in Docker (upstream + rock)
+uv run parity compare                      # compare every served run with the reference; write tables
 ```
 
 `parity corpus build` with no `-d` builds all six tabular datasets (about 6 minutes on a
@@ -109,16 +114,78 @@ Two things the reference path already shows, before any model server is involved
   thresholds, it is at most 0.07%.
 - **A random forest does not reproduce its own scores.** scikit-learn adds per-tree
   probabilities across threads in a non-deterministic order. With the pickled `n_jobs=8`, up
-  to 9 of 5,000 rows move by 1-2 ULP between identical calls (no decision flipped). The
-  reference therefore scores forests single-threaded, and the jitter is kept as the noise
-  floor for comparing served scores (sklearnserver will run with the pickled `n_jobs`).
+  to 14 of 5,000 rows move by 1-3 ULP across 50 identical calls (no decision flipped). The
+  reference therefore scores forests single-threaded, and the jitter measured over those 50
+  calls is the noise floor for served scores (sklearnserver runs the forest with the pickled
+  `n_jobs`).
+
+## The serving paths
+
+parity runs each KServe model server as a container, the way the `kserve-controller` charm's
+`ServingRuntime` runs the pod: the same image, the same arguments (including `--nthread=1`),
+1 CPU, 2 GiB, a non-root user, and the model mounted at `/mnt/models` exactly as MLflow logged it.
+It then replays every golden set over V1 and V2. Each server comes in two builds: KServe's upstream
+image and Canonical's rock (the charm's default). Every result records the image digest and the
+exact `docker run` command. The method and its definitions are in
+[docs/design.md](docs/design.md), and every table is in
+[results/serving/tables.md](results/serving/tables.md).
+
+Divergences are counted in two tiers. **Implementation**: a faithful request (scores, float64
+inputs, `null` for a missing value) gets a different answer. This is RQ1's headline.
+**Configuration**: the server's default output method, a client that declares FP32, or a missing
+value written as a bare `NaN` token.
+
+### First results (week 2)
+
+| Tier | Runs | Bit-identical on every row | Within forest jitter | Divergent |
+|---|---|---|---|---|
+| Implementation | 120 | 106 | 12 | **2** |
+| Configuration | 232 | 176 | 8 | 48 |
+
+- **Canonical's rocks agree with the upstream images bit for bit.** Across 1.93 million served
+  rows, the only differences are 100 random-forest rows inside the forest's own thread jitter.
+  The builds differ in base OS (Ubuntu 22.04 vs Debian 12) and Python (3.11.0rc1 vs 3.11.15),
+  but not in their numerical libraries.
+- **One divergence, on both builds: V1, JSON `null`, and an imputer.** KServe builds V1 input
+  with `np.array(instances)`, and one `null` in a batch makes that an object array of `None`.
+  scikit-learn's `SimpleImputer(missing_values=np.nan)` doesn't treat `None` as missing, so a
+  missing category reaches the one-hot encoder as an unseen one. For adult's logistic
+  regression, 365 of 5,000 scores move by up to 0.13 and 10-11 decisions flip at each operating
+  point. These are exactly the rows with a missing categorical value, and scoring the same
+  object array in process reproduces the served scores bit for bit. V2 FP64 is unaffected.
+- **The default output method is the largest gap.** sklearnserver returns `predict()` unless
+  `PREDICT_PROBA=true` is set, and the charm doesn't set it. The served labels agree with the
+  model's own `predict()`, but not with the decision validated at the cost-optimal threshold: on
+  0-56.5% of rows, depending on the dataset. At 0.5 they differ only where a forest's score is
+  exactly 0.5, because `predict()` breaks the tie towards the negative class.
+- **FP32 inputs move scores but flipped no decision here.** Every logistic-regression score moves,
+  by at most 4.1e-7, and 4 creditcard-fraud HistGradientBoosting rows move by 2.7e-5. XGBoost,
+  LightGBM and the forests are unaffected.
+- **A missing value written as `NaN`** is refused by V1 (HTTP 400 for every batch that contains
+  one) and scored identically by V2.
+- **Artifacts as MLflow 3.15 logs them by default** can't always be served
+  ([table 7](results/serving/tables.md#7-compatibility-artifacts-as-mlflow-logs-them-by-default)).
+  scikit-learn and LightGBM models are saved as `model.skops`, which sklearnserver and lgbserver
+  start without. An XGBoost model logged with an `input_example` crashes xgbserver.
+- **Two operability findings, not fidelity ones.** lgbserver's `--nthread=1` never reaches
+  LightGBM, so under the 1-CPU limit a 32-row request takes ~100 ms instead of ~2 ms. And a rock's
+  container log contains none of the model server's own output, only Pebble's.
+
+To reproduce (about 70 minutes on a laptop, all images pulled):
+
+```bash
+uv run parity serve
+uv run parity serve -d adult -d give-me-some-credit --missing nan --wire v1 --wire v2-fp64
+uv run parity compat
+uv run parity compare           # writes results/serving/
+```
 
 ## Roadmap
 
 | Week | Work |
 |---|---|
 | W1 (16-22 Nov) | Corpus, repository, reference path. **Done** |
-| W2 (23-29 Nov) | Container harness: upstream `sklearnserver` / `xgbserver` / `lgbserver` vs the reference over V1 and V2 REST; Canonical's rocks; first comparison tables |
+| W2 (23-29 Nov) | Container harness: upstream `sklearnserver` / `xgbserver` / `lgbserver` and Canonical's rocks vs the reference over V1 and V2 REST; first comparison tables; design doc. **Done** |
 | W3 (30 Nov-6 Dec) | `InferenceService` path on Charmed Kubeflow; MLServer, `huggingfaceserver`, gRPC, batch sizes; the full RQ1 matrix |
 | W4 (7-13 Dec) | RQ2: ablate every divergence to a root cause; issues upstream |
 | W5 (14-20 Dec) | RQ3: decision flips and cost at operating points; RQ4: the KFP fidelity gate and fault injection |
@@ -129,6 +196,8 @@ Two things the reference path already shows, before any model server is involved
 ```bash
 uv sync                    # add --extra text for the transformer models
 uv run pytest              # includes a lossless round-trip test for every model family
+docker pull docker.io/kserve/sklearnserver:v0.17.0
+uv run pytest -m docker    # end to end through a real sklearnserver (skipped without the image)
 uv run ruff check . && uv run ruff format --check . && uv run pyright
 ```
 

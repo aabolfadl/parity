@@ -166,35 +166,49 @@ The golden set is a seeded uniform sample of 5,000 test rows (all of them when t
 smaller, and all 56,962 for creditcard-fraud). No golden row was seen in training or in
 threshold selection.
 
-## Leads found while building the corpus (to verify in W2 and W3, not yet results)
+## Leads, and what the container harness found (W2)
 
-- **L1: MLflow 3.15 defaults vs sklearnserver.** MLflow 3.x saves scikit-learn and LightGBM
-  sklearn-API models as `model.skops` by default. KServe 0.17's sklearnserver only loads
-  `.joblib`, `.pkl` and `.pickle` (`MODEL_EXTENSIONS` in `sklearnserver/model.py`).
-  Charmed Kubeflow pairs MLflow 3.15.1 with the KServe 0.17 rocks, so a scikit-learn model
-  logged with default settings may not be servable by `modelFormat: sklearn` at all. The default
-  skops save also refused our logistic-regression pipeline (`numpy.dtype` is an untrusted
-  type) until trusted types were passed.
-- **L2: MLServer is not rebuilt.** The charm's `kserve-mlserver` runtime uses upstream
-  `seldonio/mlserver:1.5.0`. The MLflow version inside it, and whether it can load MLflow 3
-  artifacts at all, is unchecked.
-- **L3: two Pythons.** The `huggingfaceserver-cpu` rock is built on Python 3.10 with IPEX;
-  the tabular rocks use Python 3.11.
-- **L4: the method-semantics gap is large.** The reference already measures how often a
-  server returning `predict()` (a hard label at 0.5) would disagree with the validated
-  decision at the cost-optimal threshold. See the reference summary in the README.
-- **Measured: random forests jitter.** scikit-learn's forest `predict_proba` adds per-tree
-  probabilities across threads in a non-deterministic order. With the pickled `n_jobs=8`, up
-  to 9 of 5,000 golden rows moved by 1-2 ULP between identical calls (no decision flipped in
-  any run). The reference scores forests with `n_jobs=1` (bit-for-bit repeatable) and stores
-  the as-logged jitter as `threading_noise`. `n_jobs` travels inside the pickle, so
-  sklearnserver will reproduce the jitter, and the comparator's noise floor comes from it.
-- **L5: precision of split thresholds.** XGBoost stores split thresholds as float32, while
-  LightGBM and scikit-learn compare in float64. Known from format conversions
-  ([tidypredict](https://tidypredict.tidymodels.org/articles/float-precision.html),
-  [mlprodict](https://xadupre.github.io/draft/mlprodict/notebooks/lightgbm_double.html),
-  [onnx/onnx#5851](https://github.com/onnx/onnx/issues/5851)); whether a V2 `FP32` request
-  triggers the same effect inside KServe is an RQ2 question.
+Leads L1-L5 were found while building the corpus. W2's harness answered most of them and found
+five more. Measured results are in [results/serving/](../results/serving/tables.md), and the
+method in [design.md](design.md).
+
+- **L1: MLflow 3.15 defaults vs the servers. Confirmed** (`parity compat`, both images agree).
+  MLflow 3.15 saves scikit-learn and LightGBM models as `model.skops`. sklearnserver loads only
+  `.joblib`/`.pkl`/`.pickle`, and lgbserver only `.bst`, so both start *without* the model. With
+  default settings MLflow refuses to log the corpus pipeline and the forest at all (skops'
+  untrusted types). Charmed Kubeflow's own UATs work around this with
+  `serialization_format="cloudpickle"`, as the corpus does.
+- **L2: MLServer is not rebuilt.** Still open (W3).
+- **L3: Pythons.** The `huggingfaceserver-cpu` rock uses Python 3.10. The sklearn, xgb and lgb
+  rocks run **Python 3.11.0rc1** (Ubuntu 22.04's `python3.11` package), while the upstream images
+  run 3.11.15. The numerical libraries are the same wheels, and outputs are bit-identical
+  (apart from a forest's own thread jitter).
+- **L4: the method-semantics gap. Confirmed through the server.** sklearnserver's default
+  `predict()` labels equal the reference's `predict()` on every row. Against the decision
+  validated at the cost threshold they differ as the README's reference table predicts. At 0.5 a
+  forest also differs where its score is exactly 0.5: `predict()` breaks the tie towards the
+  negative class, while `score >= t` raises an alert.
+- **Random forests jitter. Measured over 50 calls:** up to 14 of 5,000 rows move by 1-3 ULP
+  (credit-g's and creditcard-fraud's forests have pure leaves and don't jitter). Served forests
+  stay within this floor.
+- **L5: float32. Measured.** A V2 tensor declared FP32 leaves XGBoost and the forests untouched,
+  because they cast to float32 themselves, and moves logistic-regression scores on every row.
+  Other families: tables, section 5.
+- **L6: an input example breaks xgbserver.** MLflow writes `input_example.json` and
+  `serving_input_example.json` next to `model.ubj`. xgbserver accepts any `*.json` as a model
+  file, finds three, and crashes. In the rock, Pebble restarts it in a loop.
+- **L7: V1 + JSON `null` bypasses scikit-learn's imputer. A divergence.** One `null` makes
+  KServe's `np.array(instances)` an object array holding `None`, which
+  `SimpleImputer(missing_values=np.nan)` doesn't treat as missing. adult/lr moves on exactly the
+  rows with a missing categorical, on both images. Worked case in
+  [design.md, section 6](design.md#6-root-causes-rq2).
+- **L8: lgbserver ignores `--nthread`.** LightGBM ignores `params` when loading a model file, and
+  lgbserver doesn't pass `num_threads` to `predict()`. Under the ServingRuntime's 1-CPU limit,
+  idle OpenMP threads spin and starve the HTTP thread: ~100 ms per 32-row request instead of
+  ~2 ms with `OMP_NUM_THREADS=1`. Outputs are identical, so this is performance, not fidelity.
+- **L9: rocks hide the server's log.** A rock starts as `pebble enter` without `--verbose`, so the
+  container log has only Pebble's lines (no access log, no traceback). `PEBBLE_VERBOSE=1`
+  restores them. The harness reads `pebble logs` from inside the container.
 
 ## References (verify details before citing in the paper)
 
