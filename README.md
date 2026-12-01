@@ -168,8 +168,10 @@ value written as a bare `NaN` token.
   scikit-learn and LightGBM models are saved as `model.skops`, which sklearnserver and lgbserver
   start without. An XGBoost model logged with an `input_example` crashes xgbserver.
 - **Two operability findings, not fidelity ones.** lgbserver's `--nthread=1` never reaches
-  LightGBM, so under the 1-CPU limit a 32-row request takes ~100 ms instead of ~2 ms. And a rock's
-  container log contains none of the model server's own output, only Pebble's.
+  LightGBM, so under the 1-CPU limit a 32-row request takes ~100 ms instead of ~2 ms
+  ([canonical/kserve-operators#869](https://github.com/canonical/kserve-operators/issues/869)).
+  And a rock's container log contains none of the model server's own output, only Pebble's
+  ([canonical/kserve-rocks#366](https://github.com/canonical/kserve-rocks/issues/366)).
 
 To reproduce (about 70 minutes on a laptop, all images pulled):
 

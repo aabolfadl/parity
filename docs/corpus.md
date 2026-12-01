@@ -206,9 +206,12 @@ method in [design.md](design.md).
   lgbserver doesn't pass `num_threads` to `predict()`. Under the ServingRuntime's 1-CPU limit,
   idle OpenMP threads spin and starve the HTTP thread: ~100 ms per 32-row request instead of
   ~2 ms with `OMP_NUM_THREADS=1`. Outputs are identical, so this is performance, not fidelity.
+  `kserve-predictiveserver` is affected the same way when it serves LightGBM. Reported as
+  [canonical/kserve-operators#869](https://github.com/canonical/kserve-operators/issues/869).
 - **L9: rocks hide the server's log.** A rock starts as `pebble enter` without `--verbose`, so the
   container log has only Pebble's lines (no access log, no traceback). `PEBBLE_VERBOSE=1`
-  restores them. The harness reads `pebble logs` from inside the container.
+  restores them. The harness reads `pebble logs` from inside the container. Reported as
+  [canonical/kserve-rocks#366](https://github.com/canonical/kserve-rocks/issues/366).
 
 ## References (verify details before citing in the paper)
 
