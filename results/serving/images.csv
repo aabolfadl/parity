@@ -1,0 +1,8 @@
+build,image,digest,os,python,numpy,scipy,scikit-learn,xgboost,lightgbm,kserve,orjson,openblas,user
+reference (uv lock),-,-,host (uv venv),3.11.16,2.2.4,1.15.2,1.5.2,2.1.4,4.6.0,-,-,0.3.28,-
+sklearnserver upstream,kserve/sklearnserver:v0.17.0,sha256:7ef09268c7b4,Debian GNU/Linux 12 (bookworm),3.11.15,2.2.4,1.15.2,1.5.2,-,-,0.17.0,3.10.16,0.3.28,1000
+sklearnserver rock,charmedkubeflow/sklearnserver:0.17.0-f21ce1c-20261110140307,sha256:5ebbdb459665,Ubuntu 22.04.5 LTS,3.11.0rc1,2.2.4,1.15.2,1.5.2,-,-,0.17.0,3.10.16,0.3.28,584792
+xgbserver upstream,kserve/xgbserver:v0.17.0,sha256:21068ae5bf04,Debian GNU/Linux 12 (bookworm),3.11.15,2.2.4,1.15.2,-,2.1.4,-,0.17.0,3.10.16,0.3.28,1000
+xgbserver rock,charmedkubeflow/xgbserver:0.17.0-5f4a278-20260825092923,sha256:962c0f43c0a5,Ubuntu 22.04.5 LTS,3.11.0rc1,2.2.4,1.15.2,-,2.1.4,-,0.17.0,3.10.16,0.3.28,584792
+lgbserver upstream,kserve/lgbserver:v0.17.0,sha256:efa406713e38,Debian GNU/Linux 12 (bookworm),3.11.15,2.2.4,1.15.2,1.6.1,-,4.6.0,0.17.0,3.10.16,0.3.28,1000
+lgbserver rock,charmedkubeflow/lgbserver:0.17.0-1ddb2d3,sha256:6b6e01ffe3e7,Ubuntu 22.04.5 LTS,3.11.0rc1,2.2.4,1.15.2,1.6.1,-,4.6.0,0.17.0,3.10.16,0.3.28,584792
