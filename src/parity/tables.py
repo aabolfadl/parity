@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,11 @@ def _present(v: Any) -> bool:
 
 def _pct(x: float, digits: int = 1) -> str:
     return f"{100 * x:.{digits}f}%"
+
+
+def _ulp(n: int) -> str:
+    """A ULP count is only informative when small; past a million, the absolute Δ says more."""
+    return str(n) if n < 1_000_000 else f"{n:.1e}"
 
 
 def _sci(x: float) -> str:
@@ -157,8 +163,8 @@ def difference_detail(cmp: pd.DataFrame) -> pd.DataFrame:
                 "image": r["source"],
                 "wire": str(r["wire"]).upper(),
                 "rows differing": f"{int(r['rows_differing']):,} / {int(r['rows_ok']):,}",
-                "max ULP": int(r["max_ulp"]),
-                "largest |Δscore|": _sci(float(r["max_abs_diff"])),
+                "max ULP": _ulp(int(r["max_ulp"])),
+                "largest abs Δscore": _sci(float(r["max_abs_diff"])),
                 "jitter floor (rows / ULP, 50 calls)": floor,
                 "flips (fixed / cost / budget)": " / ".join(
                     str(int(r[f"flips_{p}"])) for p in ("fixed", "cost", "budget")
@@ -207,7 +213,7 @@ def semantics(cmp: pd.DataFrame, policy: str) -> pd.DataFrame:
         cmp,
         (cmp["config_factor"] == "predict-default")
         & (cmp["source"] == "upstream")
-        & (cmp["wire"] == "v1")
+        & (cmp["wire"] == "v2-fp64")
         & (cmp["missing"] == "null"),
     )
     rows: list[dict[str, Any]] = []
@@ -223,30 +229,61 @@ def semantics(cmp: pd.DataFrame, policy: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def label_fidelity(cmp: pd.DataFrame) -> tuple[int, int]:
+def label_fidelity(cmp: pd.DataFrame) -> tuple[int, int, list[str]]:
     lab = _where(cmp, cmp["config_factor"] == "predict-default")
-    return int(lab["label_vs_predict_rows"].fillna(0).sum()), int(lab["rows_ok"].sum())
+    bad = _where(lab, lab["label_vs_predict_rows"].fillna(0) > 0)
+    where = [
+        f"{r['dataset']}/{r['model']} {r['source']} {str(r['wire']).upper()} "
+        f"({int(r['label_vs_predict_rows'])})"
+        for _, r in bad.iterrows()
+    ]
+    return int(lab["label_vs_predict_rows"].fillna(0).sum()), int(lab["rows_ok"].sum()), where
 
 
 def fp32(cmp: pd.DataFrame) -> pd.DataFrame:
-    f = _where(cmp, (cmp["config_factor"] == "fp32") & (cmp["output_kind"] != "label"))
+    f = _where(
+        cmp,
+        (cmp["config_factor"] == "fp32")
+        & (cmp["output_kind"] != "label")
+        & (cmp["source"] == "upstream"),
+    )
     rows: list[dict[str, Any]] = []
     for family in FAMILIES:
-        fam = _where(f, (f["model"] == family) & (f["source"] == "upstream"))
+        fam = _where(f, f["model"] == family)
         if fam.empty:
             continue
-        changed = int((fam["rows_differing"] > 0).sum())
-        all_float32 = bool((fam["served_dtype"] == "float32").all())
+        moved = _where(fam, fam["beyond_noise_floor"].astype(bool))
         row: dict[str, Any] = {
             "model": family,
-            "datasets with any score change": f"{changed}/{len(fam)}",
-            "rows changed": f"{int(fam['rows_differing'].sum()):,} / {int(fam['rows_ok'].sum()):,}",
-            "largest |Δscore|": _sci(float(fam["max_abs_diff"].max())),
-            "largest ULP (float32)": int(fam["max_ulp"].max()) if all_float32 else "-",
+            "datasets where scores move": f"{len(moved)}/{len(fam)}",
+            "rows moved": f"{int(moved['rows_differing'].sum()):,} / {int(fam['rows_ok'].sum()):,}",
+            "largest abs Δscore": _sci(float(moved["max_abs_diff"].max())) if len(moved) else "0",
+            "largest relative Δ": _sci(float(moved["max_rel_diff"].max())) if len(moved) else "0",
         }
         for p in ("fixed", "cost", "budget"):
             row[f"flips @{p}"] = int(fam[f"flips_{p}"].sum())
         rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def fp32_movers(cmp: pd.DataFrame) -> pd.DataFrame:
+    """Tree models whose scores FP32 moved: the input rounding changed a branch."""
+    f = _where(
+        cmp,
+        (cmp["config_factor"] == "fp32")
+        & (cmp["model"] != "lr")
+        & cmp["beyond_noise_floor"].fillna(False).astype(bool),
+    )
+    rows = [
+        {
+            "dataset": r["dataset"],
+            "model": r["model"],
+            "image": r["source"],
+            "rows moved": f"{int(r['rows_differing']):,} / {int(r['rows_ok']):,}",
+            "largest abs Δscore": _sci(float(r["max_abs_diff"])),
+        }
+        for _, r in f.iterrows()
+    ]
     return pd.DataFrame(rows)
 
 
@@ -279,9 +316,37 @@ def nan_token(cmp: pd.DataFrame) -> pd.DataFrame:
                         "runs": len(g),
                         "rows refused": f"{int(g['rows_failed'].sum()):,} / "
                         f"{int(g['rows'].sum()):,}",
-                        "rows that differ when accepted": int(g["rows_differing"].fillna(0).sum()),
+                        "score differences beyond jitter": int(
+                            g.loc[
+                                g["beyond_noise_floor"].fillna(False).astype(bool), "rows_differing"
+                            ].sum()
+                        ),
                     }
                 )
+    return pd.DataFrame(rows)
+
+
+def compat_summary(compat: pd.DataFrame) -> pd.DataFrame:
+    rows: list[dict[str, Any]] = []
+    for probe in dict.fromkeys(compat["probe"]):
+        g = _where(compat, compat["probe"] == probe)
+        first = g.iloc[0]
+        by_image = {str(r["image"]): str(r["outcome"]) for _, r in g.iterrows()}
+        detail = str(first["detail"]) if pd.notna(first["detail"]) else ""
+        detail = re.sub(r"^\S+Z \[\w+\] ", "", detail)  # Pebble's timestamp and service prefix
+        rows.append(
+            {
+                "probe": probe,
+                "logged with": first["logged with"],
+                "server": first["server"],
+                "files it accepts": first["files the server accepts"]
+                if pd.notna(first.get("files the server accepts"))
+                else "-",
+                "upstream": by_image.get("upstream", "-"),
+                "rock": by_image.get("rock", "-"),
+                "why": (detail[:110] + "…") if len(detail) > 110 else detail,
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -302,7 +367,7 @@ def write(
     agree.to_csv(out / "upstream_vs_rock.csv", index=False)
 
     impl = cmp[cmp["tier"] == "implementation"]
-    bad, labelled = label_fidelity(cmp)
+    bad, labelled, where = label_fidelity(cmp)
     sections = [
         "# Serving paths vs the reference: tables",
         "Generated by `parity compare` from the files next to this one. "
@@ -326,9 +391,11 @@ def write(
         _md(rock_agreement(agree)),
         "## 4. Configuration: sklearnserver's default returns `predict()`",
         f"Served labels equal the reference's own `predict()` on "
-        f"{labelled - bad:,} of {labelled:,} rows. The gap is semantic: the share of rows whose "
-        "served label differs from the decision validated at the cost-optimal threshold "
-        "(upstream image, V1):",
+        f"{labelled - bad:,} of {labelled:,} rows"
+        + (f" (the others: {'; '.join(where)}, the V1 `null` divergence above)" if where else "")
+        + ". The gap is semantic: the share of rows whose served label differs from the decision "
+        "validated at the cost-optimal threshold (upstream image, V2 FP64, so the transport "
+        "plays no part):",
         _md(semantics(cmp, "cost")),
         "At the fixed 0.5 threshold, where `predict()` is supposed to agree, it differs only "
         "where a forest's score is exactly 0.5 (`predict()` breaks the tie towards the "
@@ -340,13 +407,24 @@ def write(
     flips = fp32_flips(cmp)
     if not flips.empty:
         sections += ["Runs where FP32 flipped a decision:", _md(flips)]
+    movers = fp32_movers(cmp)
+    if not movers.empty:
+        sections += [
+            "Tree models whose scores FP32 moved (rounding an input sent a row down another "
+            "branch; forest differences within their thread jitter are not counted):",
+            _md(movers),
+        ]
     sections += [
         "## 6. Configuration: a missing value written as `NaN`",
         _md(nan_token(cmp)),
     ]
     if compat is not None and not compat.empty:
         compat.to_csv(out / "compatibility.csv", index=False)
-        sections += ["## 7. Compatibility: artifacts as MLflow logs them by default", _md(compat)]
+        sections += [
+            "## 7. Compatibility: artifacts as MLflow logs them by default",
+            "Produced by `parity compat`; full details in `compatibility.csv`.",
+            _md(compat_summary(compat)),
+        ]
     path = out / "tables.md"
     path.write_text("\n\n".join(sections) + "\n")
     return path
