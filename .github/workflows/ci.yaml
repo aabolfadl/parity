@@ -54,3 +54,35 @@ jobs:
       - run: uv run parity corpus build --dataset credit-g
       - run: uv run parity reference --dataset credit-g
       - run: git diff --exit-code corpus/corpus.lock.json
+
+  serving:
+    name: Container path on credit-g (sklearnserver, upstream image and rock)
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      # The images the kserve-controller charm deploys (src/parity/serving/runtimes.py).
+      - run: docker pull --quiet docker.io/kserve/sklearnserver:v0.17.0
+      - run: docker pull --quiet docker.io/charmedkubeflow/sklearnserver:0.17.0-f21ce1c-20261110140307
+      - run: uv run pytest -m docker -v
+      - uses: actions/cache@v6
+        with:
+          path: artifacts/cache
+          key: openml-${{ hashFiles('corpus/corpus.yaml') }}
+      - run: uv run parity corpus build --dataset credit-g --model lr --model hgb
+      - run: uv run parity reference --dataset credit-g --model lr --model hgb
+      - run: uv run parity serve -d credit-g -m lr -m hgb --wire v1 --wire v2-fp64 --no-pull
+      - run: uv run parity compare --out ci-results
+      # credit-g has no missing values, so every faithful request (scores, float64) must come
+      # back bit-identical from both images: the fidelity gate in miniature.
+      - name: Faithful requests are bit-identical
+        run: >-
+          uv run python -c "import pandas as pd;
+          c = pd.read_csv('ci-results/comparison.csv');
+          i = c[c.tier == 'implementation'];
+          print(i[['model', 'source', 'wire', 'rows_ok', 'rows_differing', 'divergent']].to_string());
+          assert len(i) == 8 and (i.rows_differing == 0).all() and not i.divergent.any()"
