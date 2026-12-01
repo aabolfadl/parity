@@ -273,6 +273,29 @@ def serve_cmd(
     )
 
 
+@app.command("compat")
+def compat_cmd(
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    timeout: Annotated[
+        float, typer.Option(help="Seconds to wait for a server to load the model.")
+    ] = 60,
+) -> None:
+    """Can each server load a model logged with MLflow's defaults? (needs credit-g built)"""
+    from parity.serving import compat, container
+
+    if not container.docker_available():
+        raise typer.BadParameter("docker is not available")
+    frame = compat.run(Workspace(workdir), log=console.print, timeout=timeout)
+    table = Table(title="Compatibility probes")
+    for col in ("probe", "server", "image", "outcome", "detail"):
+        table.add_column(col)
+    for _, r in frame.iterrows():
+        table.add_row(
+            str(r["probe"]), str(r["server"]), str(r["image"]), str(r["outcome"]), str(r["detail"])
+        )
+    console.print(table)
+
+
 @app.command("compare")
 def compare_cmd(
     workdir: WorkdirOpt = DEFAULT_WORKDIR,
