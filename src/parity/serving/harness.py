@@ -68,9 +68,13 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def image_cache_path(ws: Workspace, ref: str) -> Path:
+    return ws.images_dir / (re.sub(r"[^\w.-]+", "_", ref) + ".json")
+
+
 def describe_image(ws: Workspace, ref: str, refresh: bool = False) -> dict[str, Any]:
     """Image identity and contents, probed once and cached in the workspace."""
-    path = ws.images_dir / (re.sub(r"[^\w.-]+", "_", ref) + ".json")
+    path = image_cache_path(ws, ref)
     if path.exists() and not refresh:
         return json.loads(path.read_text())
     info = container.image_info(ref)
