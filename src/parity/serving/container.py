@@ -199,7 +199,21 @@ class ServerContainer:
             timeout=60,
             check=False,
         )
-        return proc.stdout + proc.stderr
+        text = proc.stdout + proc.stderr
+        # A rock's entrypoint is `pebble enter` without --verbose: the container log holds only
+        # Pebble's own lines, and the server's output (access log, tracebacks) stays in
+        # Pebble's buffer. Fetch it from there when the container is still running.
+        if "[pebble]" in text and self.running():
+            buffered = subprocess.run(
+                ["docker", "exec", self.container_id, "/bin/pebble", "logs", "-n", "200"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if buffered.returncode == 0:
+                text += "\n--- pebble logs ---\n" + buffered.stdout
+        return text
 
     def wait_ready(self, model_name: str, timeout: float = 180) -> float:
         """Poll the V2 model-ready endpoint; return seconds from start to ready."""
