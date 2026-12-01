@@ -6,6 +6,10 @@
   corpus/index.json          one ModelRecord per (dataset, model)
   corpus/<dataset>/          schema.json and golden.parquet
   reference/<dataset>/       <model>.parquet (per-row records) and <model>.json (sidecar)
+  staged/<dataset>/<model>/  what a KServe server loads, when it differs from the MLflow
+                             artifact (LightGBM's model.bst), and staging.json
+  images/                    one JSON per image: digest, configuration, packages inside
+  served/<path>/<dataset>/   <model>.parquet (per-row served outputs) and <model>.json
 """
 
 from __future__ import annotations
@@ -65,6 +69,16 @@ class Workspace:
 
     def reference_dir(self, dataset: str) -> Path:
         return self.root / "reference" / dataset
+
+    def staged_dir(self, dataset: str, model: str) -> Path:
+        return self.root / "staged" / dataset / model
+
+    @property
+    def images_dir(self) -> Path:
+        return self.root / "images"
+
+    def served_dir(self, path_id: str, dataset: str) -> Path:
+        return self.root / "served" / path_id / dataset
 
     @property
     def index_path(self) -> Path:
