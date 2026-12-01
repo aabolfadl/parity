@@ -7,7 +7,7 @@ KServe server can load it as-is:
 
   sklearn  (lr, rf, hgb)  model.pkl (cloudpickle)   sklearnserver loads it directly
   xgboost  (xgb)          model.ubj (native)        xgbserver loads it directly
-  lightgbm (lgbm)         model.pkl (sklearn API)   lgbserver needs model.bst: exported in W2
+  lightgbm (lgbm)         model.pkl (sklearn API)   lgbserver needs model.bst (serving/staging.py)
 
 Serialization is set explicitly. Since MLflow 3.x the sklearn and LightGBM flavors default to
 skops (``model.skops``), and KServe 0.17's sklearnserver only loads ``.joblib``, ``.pkl`` and
@@ -67,8 +67,8 @@ def _log_model(flavor: str, model: Any, signature: Any) -> Any:
             pip_requirements=reqs,
         )
     if flavor == "xgboost":
-        # "ubj" (Universal Binary JSON) is a file xgbserver can load; MLflow's default
-        # extension (.xgb) is not one xgbserver looks for.
+        # "ubj" (Universal Binary JSON) is a file xgbserver can load. It is also MLflow
+        # 3.15's default; it is set explicitly so a change of default can't move the corpus.
         return mlflow_xgboost.log_model(
             xgb_model=model,
             name="model",

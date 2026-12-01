@@ -105,8 +105,8 @@ to the training environment:
 | Family | MLflow flavor | Artifact file | Loads in KServe as-is? |
 |---|---|---|---|
 | lr, rf, hgb | sklearn (cloudpickle) | `model.pkl` | sklearnserver: yes (`.pkl` is accepted) |
-| xgb | xgboost (`model_format="ubj"`) | `model.ubj` | xgbserver: yes (`.ubj` is accepted; MLflow's default `.xgb` is not) |
-| lgbm | lightgbm (sklearn API, cloudpickle) | `model.pkl` | lgbserver: no, it loads `model.bst`; W2 adds the export |
+| xgb | xgboost (`model_format="ubj"`, also MLflow 3.15's default) | `model.ubj` | xgbserver: yes (`.bst`, `.json` and `.ubj` are accepted) |
+| lgbm | lightgbm (sklearn API, cloudpickle) | `model.pkl` | lgbserver: no, it loads `*.bst`. The harness exports the booster (`serving/staging.py`) and checks that the export is bit-identical on every golden row |
 
 ## Text models
 
