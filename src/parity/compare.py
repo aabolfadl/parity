@@ -68,13 +68,18 @@ def wilson(k: int, n: int, z: float = Z95) -> tuple[float, float]:
 
 
 def classify(path: ServingPath) -> tuple[str, str | None]:
-    """(tier, configuration factor) of a serving path."""
-    if path.method == "predict":
-        return "configuration", "predict-default"
-    if path.request.datatype == "FP32":
-        return "configuration", "fp32"
-    if path.request.missing == "nan":
-        return "configuration", "nan-token"
+    """(tier, configuration factors joined by '+') of a serving path."""
+    factors = [
+        name
+        for name, applies in (
+            ("predict-default", path.method == "predict"),
+            ("fp32", path.request.datatype == "FP32"),
+            ("nan-token", path.request.missing == "nan"),
+        )
+        if applies
+    ]
+    if factors:
+        return "configuration", "+".join(factors)
     return "implementation", None
 
 

@@ -40,6 +40,7 @@ def test_wilson_brackets_the_estimate() -> None:
         ("upstream.predict.v1.null.b32", "configuration", "predict-default"),
         ("upstream.native.v2-fp32.null.b32", "configuration", "fp32"),
         ("rock.proba.v2-fp64.nan.b32", "configuration", "nan-token"),
+        ("upstream.predict.v2-fp32.nan.b1", "configuration", "predict-default+fp32+nan-token"),
     ],
 )
 def test_tiers(path_id: str, tier: str, factor: str | None) -> None:
