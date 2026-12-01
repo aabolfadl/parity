@@ -197,5 +197,77 @@ def reference_cmd(
     console.print(f"Records: [cyan]{ws.root / 'reference'}[/]")
 
 
+@app.command("serve")
+def serve_cmd(
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    dataset: DatasetOpt = None,
+    model: ModelOpt = None,
+    image: Annotated[
+        list[str] | None,
+        typer.Option(help="upstream (KServe's image) or rock (Canonical's); repeatable."),
+    ] = None,
+    method: Annotated[
+        list[str] | None,
+        typer.Option(help="predict or proba (sklearnserver), native (xgb/lgb); default all."),
+    ] = None,
+    wire: Annotated[
+        list[str] | None, typer.Option(help="v1, v2-fp64 or v2-fp32; repeatable.")
+    ] = None,
+    missing: Annotated[
+        list[str] | None, typer.Option(help="How NaN is written in JSON: null or nan.")
+    ] = None,
+    batch_size: Annotated[
+        list[int] | None, typer.Option("--batch-size", "-b", help="Rows per request.")
+    ] = None,
+    pull: Annotated[bool, typer.Option(help="Pull images that are not present.")] = True,
+) -> None:
+    """Replay golden sets through KServe model servers running as containers."""
+    from parity.serving import container, harness
+    from parity.serving.protocol import RequestConfig
+    from parity.serving.runtimes import IMAGE_SOURCES
+
+    if not container.docker_available():
+        raise typer.BadParameter("docker is not available")
+    sources = image or ["upstream", "rock"]
+    if bad := [s for s in sources if s not in IMAGE_SOURCES]:
+        raise typer.BadParameter(f"unknown image source: {', '.join(bad)}")
+    if bad := [m for m in method or [] if m not in ("predict", "proba", "native")]:
+        raise typer.BadParameter(f"unknown method: {', '.join(bad)}")
+    try:
+        configs = [
+            RequestConfig.parse(w, m, b)
+            for w in wire or ["v1", "v2-fp64", "v2-fp32"]
+            for m in missing or ["null"]
+            for b in batch_size or [32]
+        ]
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+
+    ws = Workspace(workdir)
+    records = [
+        r
+        for r in sorted(ws.read_index().values(), key=lambda r: r.key)
+        if r.task == "tabular"
+        and (not dataset or r.dataset in dataset)
+        and (not model or r.model in model)
+    ]
+    if not records:
+        raise typer.BadParameter("no tabular models match: run `parity corpus build` first")
+    results = harness.run(
+        ws,
+        records,
+        sources,  # pyright: ignore[reportArgumentType]
+        method,  # pyright: ignore[reportArgumentType]
+        configs,
+        pull,
+        console.print,
+    )
+    failed = [r for r in results if "error" in r or r["replay"]["rows_ok"] < r["replay"]["rows"]]
+    console.print(
+        f"{len(results)} served runs, {len(failed)} with failures. "
+        f"Records: [cyan]{ws.root / 'served'}[/]"
+    )
+
+
 if __name__ == "__main__":
     app()
