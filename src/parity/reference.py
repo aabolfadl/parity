@@ -15,10 +15,12 @@ does not agree with itself, no serving path can be expected to.
 
 Random forests are scored single-threaded. scikit-learn's forest ``predict_proba`` adds the
 per-tree probabilities from several threads in whatever order the threads finish, and float
-addition is not associative. With the pickled ``n_jobs=8``, 1 to 4 rows in 5,000 moved by 1-2
-ULP between identical calls on four of the six datasets. With ``n_jobs=1`` the sum runs in
-tree order and is bit-for-bit repeatable, so that is the reference. The as-logged
-(multi-threaded) jitter is measured and stored as ``threading_noise``. sklearnserver runs the
+addition is not associative. With the pickled ``n_jobs=8``, across 50 identical calls, 2 to 14
+rows in 5,000 moved by 1-3 ULP on four of the six datasets (on the other two every tree's leaf
+is pure, so the sum is exact in any order). With ``n_jobs=1`` the sum runs in tree order and is
+bit-for-bit repeatable, so that is the reference. The as-logged (multi-threaded) jitter is
+measured over ``noise_runs`` calls and stored as ``threading_noise``. Fifty, because five calls
+saw at most 2 ULP and a served forest then showed 3. sklearnserver runs the
 forest with the pickled ``n_jobs``, so served scores carry the same jitter, and the comparator
 must not count it as a divergence.
 """
@@ -48,6 +50,9 @@ Log = Callable[[str], None]
 
 # Parameters set after loading so that the reference is deterministic (see module docstring).
 REFERENCE_OVERRIDES: dict[str, dict[str, Any]] = {"rf": {"n_jobs": 1}}
+
+# As-logged calls used to measure a non-deterministic model's jitter (the comparator's noise floor).
+NOISE_RUNS = 50
 
 
 def load_native(record: ModelRecord) -> Any:
@@ -83,11 +88,13 @@ def threading_noise(
     as_logged = {k: model.get_params()[k] for k in overrides}
     rows: set[int] = set()
     max_ulp = 0
+    most_in_one_run = 0
     flips = dict.fromkeys(record.thresholds.as_dict(), 0)
     for _ in range(runs):
         s = _scores(model, X)
         differ = np.flatnonzero(s != reference)
         rows.update(int(i) for i in differ)
+        most_in_one_run = max(most_in_one_run, int(differ.size))
         if differ.size:
             max_ulp = max(max_ulp, int(ulp_distance(s, reference).max()))
         for policy, t in record.thresholds.as_dict().items():
@@ -97,6 +104,7 @@ def threading_noise(
         "as_logged": as_logged,
         "runs": runs,
         "rows_differing": len(rows),
+        "max_rows_in_one_run": most_in_one_run,
         "max_ulp": max_ulp,
         "max_decision_flips": flips,
     }
@@ -106,7 +114,9 @@ def _safe_metric(fn: Callable[..., Any], y: NDArray[Any], s: NDArray[Any]) -> fl
     return float(fn(y, s)) if len(np.unique(y)) == 2 else None
 
 
-def run_tabular(record: ModelRecord, ws: Workspace, repeat: int) -> dict[str, Any]:
+def run_tabular(
+    record: ModelRecord, ws: Workspace, repeat: int, noise_runs: int = NOISE_RUNS
+) -> dict[str, Any]:
     schema = json.loads((ws.corpus_dir(record.dataset) / "schema.json").read_text())
     golden = pd.read_parquet(record.golden_path)
     X = datasets.golden_matrix(golden, schema["feature_names"])
@@ -130,7 +140,7 @@ def run_tabular(record: ModelRecord, ws: Workspace, repeat: int) -> dict[str, An
     for _ in range(repeat - 1):
         again = _scores(_load_reference(record), X)
         rows_differing = max(rows_differing, bitwise_differences(native, again))
-    noise = threading_noise(record, X, native, runs=max(repeat, 5))
+    noise = threading_noise(record, X, native, runs=noise_runs)
 
     score = native.astype(np.float64)
     out = pd.DataFrame(
@@ -180,6 +190,7 @@ def run(
     model_names: list[str] | None,
     repeat: int,
     log: Log,
+    noise_runs: int = NOISE_RUNS,
 ) -> list[dict[str, Any]]:
     ws.init()
     records = ws.read_index()
@@ -194,7 +205,7 @@ def run(
     results: list[dict[str, Any]] = []
     for record in sorted(selected, key=lambda r: (r.task, r.key)):
         if record.task == "tabular":
-            sidecar = run_tabular(record, ws, repeat)
+            sidecar = run_tabular(record, ws, repeat, noise_runs)
         else:
             from parity import text
 

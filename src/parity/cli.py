@@ -163,14 +163,18 @@ def reference_cmd(
     dataset: DatasetOpt = None,
     model: ModelOpt = None,
     repeat: Annotated[
-        int, typer.Option(min=1, help="Reloads compared bit for bit (noise floor).")
+        int, typer.Option(min=1, help="Reloads compared bit for bit (self-consistency).")
     ] = 2,
+    noise_runs: Annotated[
+        int,
+        typer.Option(min=1, help="As-logged calls of a non-deterministic model (noise floor)."),
+    ] = 50,
 ) -> None:
     """Reload every logged model from MLflow and record its scores and decisions."""
     from parity import reference
 
     ws = Workspace(workdir)
-    results = reference.run(ws, dataset, model, repeat, console.print)
+    results = reference.run(ws, dataset, model, repeat, console.print, noise_runs)
     table = Table(title="Reference path")
     columns = [
         ("dataset", "dataset"),
