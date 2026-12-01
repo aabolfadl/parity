@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import urllib.request
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,14 +80,30 @@ class Split:
     golden: IntVector
 
 
+OPENML_API = "https://openml.org/api/v1/json/data/{}"
+
+
 def fetch(spec: TabularDataset, cache_dir: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Download (or read from cache) the pinned OpenML dataset."""
-    bunch = fetch_openml(
-        data_id=spec.openml_id,
-        as_frame=True,
-        data_home=str(cache_dir),
-        parser="auto",
-    )
+    """Download (or read from cache) the pinned OpenML dataset.
+
+    The corpus was built from OpenML's ARFF files through ``fetch_openml``. In December 2026
+    OpenML stopped answering on ``api.openml.org``, the host scikit-learn 1.5.2 (pinned to
+    KServe's version) is hard-wired to, and its ARFF downloads return "Page Not Found". When
+    that path fails, the dataset is read from OpenML's Parquet file instead. The corpus lock
+    decides whether the result is the same corpus. For five datasets it is, bit for bit. For
+    creditcard-fraud it isn't: the Parquet file keeps full float64 values where the ARFF printed
+    16 decimal places (1.5% of cells differ), so the build stops with a lock mismatch instead of
+    silently studying different data.
+    """
+    try:
+        bunch = fetch_openml(
+            data_id=spec.openml_id,
+            as_frame=True,
+            data_home=str(cache_dir),
+            parser="auto",
+        )
+    except (ValueError, OSError) as e:  # JSONDecodeError, HTTPError, URLError
+        return _fetch_parquet(spec, cache_dir, reason=f"{type(e).__name__}: {e}")
     details = bunch.details  # pyright: ignore[reportAttributeAccessIssue]
     source = {
         "openml_id": spec.openml_id,
@@ -96,6 +113,46 @@ def fetch(spec: TabularDataset, cache_dir: Path) -> tuple[pd.DataFrame, dict[str
         "licence": details.get("licence"),
     }
     frame: pd.DataFrame = bunch.frame  # pyright: ignore[reportAttributeAccessIssue]
+    return frame, source
+
+
+def dropped_attributes(description: dict[str, Any]) -> list[str]:
+    """Columns fetch_openml leaves out: OpenML's ignore and row-id attributes."""
+    names: list[str] = []
+    for key in ("ignore_attribute", "row_id_attribute"):
+        value = description.get(key)
+        if isinstance(value, str):
+            names.append(value)
+        elif isinstance(value, list):
+            names.extend(str(v) for v in value)
+    return names
+
+
+def _download(url: str, path: Path) -> Path:
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(url, timeout=120) as resp:
+            path.write_bytes(resp.read())
+    return path
+
+
+def _fetch_parquet(
+    spec: TabularDataset, cache_dir: Path, reason: str
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    folder = cache_dir / "parquet"
+    meta = _download(OPENML_API.format(spec.openml_id), folder / f"{spec.openml_id}.json")
+    description = json.loads(meta.read_text())["data_set_description"]
+    data = _download(description["parquet_url"], folder / f"{spec.openml_id}.pq")
+    frame = pd.read_parquet(data).drop(columns=dropped_attributes(description))
+    source = {
+        "openml_id": spec.openml_id,
+        "openml_name": description["name"],
+        "openml_version": int(description["version"]),
+        "openml_md5": description.get("md5_checksum"),
+        "licence": description.get("licence"),
+        "fetched_from": "parquet",
+        "fetch_fallback_reason": reason[:200],
+    }
     return frame, source
 
 

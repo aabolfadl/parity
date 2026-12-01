@@ -85,3 +85,11 @@ def test_golden_frame_round_trips_through_parquet(
     X = datasets.golden_matrix(back, ds.feature_names)
     assert np.array_equal(X, ds.X[ids], equal_nan=True)
     assert back["row_id"].tolist() == ids.tolist()
+
+
+def test_parquet_fallback_drops_what_fetch_openml_drops() -> None:
+    assert datasets.dropped_attributes({"ignore_attribute": "Time"}) == ["Time"]
+    assert datasets.dropped_attributes(
+        {"ignore_attribute": ["a", "b"], "row_id_attribute": "id"}
+    ) == ["a", "b", "id"]
+    assert datasets.dropped_attributes({"name": "credit-g"}) == []
