@@ -112,3 +112,69 @@ def test_unreachable_server_is_status_zero() -> None:
     assert not r.ok.any()
     assert (r.status == 0).all()
     assert r.summary()["failed_batches"] == {"0": 1}
+
+
+class FakeGrpcKServe:
+    """ModelInfer over gRPC: P(positive) = sigmoid(nansum(row)); unknown models are refused."""
+
+    def __init__(self) -> None:
+        self.batches: list[int] = []
+        self.saw_nan = False
+
+    def ModelInfer(self, request, context):
+        import grpc
+
+        from parity.serving.proto import grpc_predict_v2_pb2 as pb
+
+        if request.model_name != "m":
+            context.abort(grpc.StatusCode.NOT_FOUND, f"model {request.model_name} not found")
+        t = request.inputs[0]
+        X = np.asarray(t.contents.fp64_contents, dtype=np.float64).reshape(list(t.shape))
+        self.batches.append(len(X))
+        self.saw_nan |= bool(np.isnan(X).any())
+        p = 1 / (1 + np.exp(-np.nansum(X, axis=1)))
+        response = pb.ModelInferResponse(model_name="m")
+        out = response.outputs.add(name="output-0", datatype="FP64", shape=[len(X)])
+        out.contents.fp64_contents.extend(p.tolist())
+        return response
+
+
+@pytest.fixture
+def grpc_server() -> Iterator[tuple[str, FakeGrpcKServe]]:
+    from concurrent import futures
+
+    import grpc
+
+    from parity.serving.proto import grpc_predict_v2_pb2_grpc as pb_grpc
+
+    fake = FakeGrpcKServe()
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    servicer = type("S", (pb_grpc.GRPCInferenceServiceServicer,), {"ModelInfer": fake.ModelInfer})
+    pb_grpc.add_GRPCInferenceServiceServicer_to_server(servicer(), server)
+    port = server.add_insecure_port("127.0.0.1:0")
+    server.start()
+    yield f"127.0.0.1:{port}", fake
+    server.stop(None)
+
+
+def test_grpc_replay_batches_and_carries_nan(grpc_server) -> None:
+    target, fake = grpc_server
+    X = _X(70)
+    X[5, 2] = np.nan
+    endpoint = Endpoint("http://unused", "m", grpc_target=target)
+    r = replay(requests.Session(), endpoint, X, RequestConfig.parse("grpc-fp64", batch_size=32))
+    assert fake.batches == [32, 32, 6]
+    assert fake.saw_nan
+    assert r.ok.all()
+    assert (r.status == 200).all()
+    np.testing.assert_array_equal(r.outputs[:, 0], 1 / (1 + np.exp(-np.nansum(X, axis=1))))
+    assert r.output_datatypes == ["FP64"]
+
+
+def test_grpc_errors_are_recorded_as_1000_plus_code(grpc_server) -> None:
+    target, _ = grpc_server
+    endpoint = Endpoint("http://unused", "other", grpc_target=target)
+    r = replay(requests.Session(), endpoint, _X(4), RequestConfig.parse("grpc-fp64"))
+    assert not r.ok.any()
+    assert (r.status == 1005).all()  # NOT_FOUND is gRPC code 5
+    assert r.summary()["first_error"]["1005"].startswith("NOT_FOUND")
