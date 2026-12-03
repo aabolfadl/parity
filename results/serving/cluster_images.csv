@@ -1,0 +1,6 @@
+runtime,image,os,python,numpy,scipy,scikit-learn,xgboost,lightgbm,kserve,orjson,mlserver,mlflow,torch,transformers
+huggingfaceserver,charmedkubeflow/huggingfaceserver-cpu@sha256:e786e4cae0eca444c0a07e104,Ubuntu 22.04.5 LTS,3.10.12,2.2.4,-,-,-,-,0.17.0,3.10.16,-,-,2.10.0+cpu,4.57.1
+lgbserver,charmedkubeflow/lgbserver@sha256:6b6e01ffe3e7e910d60f36c5d1e2e08f2ea6a,Ubuntu 22.04.5 LTS,3.11.0rc1,2.2.4,1.15.2,1.6.1,-,4.6.0,0.17.0,3.10.16,-,-,-,-
+xgbserver,charmedkubeflow/xgbserver@sha256:52c15934faee21e4691312f2519d2e96c12a9,Ubuntu 22.04.5 LTS,3.11.0rc1,2.2.4,1.15.2,-,2.1.4,-,0.17.0,3.10.16,-,-,-,-
+sklearnserver,charmedkubeflow/sklearnserver@sha256:497ad2dddf358a73f777bb5253b557742,Ubuntu 22.04.5 LTS,3.11.0rc1,2.2.4,1.15.2,1.5.2,-,-,0.17.0,3.10.16,-,-,-,-
+mlserver,seldonio/mlserver@sha256:b9c6c3e1a4c31ea8714c28fb4d1708de7428f622892b7,Red Hat Enterprise Linux 9.3 (Plow),3.10.12,1.26.4,1.12.0,1.4.1.post1,2.0.3,4.3.0,-,3.9.15,1.5.0,2.10.2,2.2.1,4.38.2
