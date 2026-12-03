@@ -108,15 +108,18 @@ points far from 0.5. Selection, licences and coverage: [corpus.md](corpus.md).
 
 ## 4. Paths and factors
 
-A *serving path* is everything between the artifact and the returned number. Its id names it,
-e.g. `rock.proba.v2-fp32.null.b32`.
+A *serving path* is everything between the artifact and the returned number. Its id names it
+([`paths.py`](../src/parity/serving/paths.py)):
+`<deployment>.<server>.<source>.<method>.<wire>.<missing>.b<batch>[.rN]`, e.g.
+`isvc.mlserver.upstream.proba.v2-fp64.null.b32`. A trailing `.rN` marks a replay of only the first
+N golden rows (the batch-size-1 sweep).
 
 | Path | What it adds | Status |
 |---|---|---|
-| **Container** ([`serving/`](../src/parity/serving/)) | the model-server image, its libraries, the server's decoding, the protocol | **W2, done** |
-| **InferenceService on Charmed Kubeflow** | the storage initializer, Knative or raw deployment, Istio, the ingress | W3 |
-| **MLServer** (`kserve-mlserver`, upstream `seldonio/mlserver:1.5.0`) | a second implementation of V2, and MLflow's own flavor loader | W3 |
-| **huggingfaceserver** (CPU rock, Python 3.10 + IPEX) | tokenisers, padding, batching for the text models | W3 |
+| **Container** ([`harness.py`](../src/parity/serving/harness.py)) | the model-server image, its libraries, the server's decoding, the protocol | W2; gRPC and batch sizes W3 |
+| **InferenceService on Charmed Kubeflow 1.11** ([`isvc.py`](../src/parity/serving/isvc.py)) | how a user declares the model (which decides the runtime), the storage initializer, Knative, Istio's local gateway | **W3** |
+| **MLServer 1.5.0** (`kserve-mlserver`, upstream `seldonio/mlserver:1.5.0`) | what KServe picks for `protocolVersion: v2` and for `modelFormat: mlflow` on CKF 1.11 | **W3**, via InferenceServices |
+| **huggingfaceserver** (CPU rock) | tokenisers, padding, batching, output rounding for the text models | **W3**, via InferenceServices |
 
 ### 4.1 The container path
 
@@ -130,24 +133,48 @@ is exported, and the export is checked in process to be bit-identical on every g
 is served ([`staging.py`](../src/parity/serving/staging.py)). The container's full `docker run`
 command is stored with every result.
 
-### 4.2 Factors and levels
+### 4.2 The InferenceService path
+
+On the MP2 cluster (Charmed Kubeflow 1.11, `kserve-controller` 0.17/stable), each model is
+uploaded to the profile's MinIO and declared as an InferenceService the way the MP2 runbook and
+CKF's UATs declare one: `serviceAccountName: kserve-controller-s3`, no Istio sidecar on the
+predictor, one replica, the runtime's own 1 CPU and 2 GiB, and **no runtime named**, so KServe
+chooses as it does for a user. Four declarations per model:
+
+| Variant | Declared as | Runtime KServe chose on CKF 1.11 |
+|---|---|---|
+| v1 | native `modelFormat`, default protocol (sklearn with and without `PREDICT_PROBA`) | the format's KServe server (the stable channel's rock) |
+| v2 | native `modelFormat`, `protocolVersion: v2` | **MLServer 1.5.0** (priority 2 beats the KServe servers' 1) |
+| mlflow | `modelFormat: mlflow` | MLServer's MLflow runtime |
+| hf | `modelFormat: huggingface`, one InferenceService per output flag | huggingfaceserver (rock) |
+
+Requests go to `knative-local-gateway` with the InferenceService's cluster-local host name: the
+route a notebook's request takes, without the user-facing ingress and its Dex authentication.
+The runtime and image digests the cluster actually used, and the predictor's own environment
+(probed inside the pod), are recorded with every run. gRPC is not measured here: no
+ClusterServingRuntime for sklearn, xgboost or lightgbm lists `grpc-v2`, on CKF or upstream, and
+KServe refuses the InferenceService (`NoSupportingRuntime`, or "runtime does not support specified
+protocol version" when one is named).
+
+### 4.3 Factors and levels
 
 | Factor | Levels | Tier | Where measured |
 |---|---|---|---|
-| Image | upstream `kserve/<runtime>:v0.17.0`; Canonical rock (the charm's default) | implementation | container (W2) |
-| Protocol | V1 REST; V2 REST; V2 gRPC (W3) | implementation | container |
+| Image | upstream `kserve/<runtime>:v0.17.0`; Canonical rock (main's default); Canonical rock as CKF 1.11 deploys it | implementation | container; InferenceService |
+| Declaration | default protocol; `protocolVersion: v2`; `modelFormat: mlflow` (decides the runtime) | implementation | InferenceService |
+| Protocol | V1 REST; V2 REST; V2 gRPC | implementation | container (gRPC); InferenceService (REST) |
 | V2 tensor datatype | FP64; FP32 | FP32 is configuration | container |
 | Missing value on the wire | `null`; `NaN` token | `NaN` is configuration | container |
 | Output method (sklearnserver) | `predict_proba` (`PREDICT_PROBA=true`); `predict` (the default) | `predict` is configuration | container |
-| Batch size | 32; 1 and others (W3) | implementation | container |
-| Deployment | container; InferenceService on CKF | implementation | W3 |
+| Batch size | 32; 1 (first 1,000 golden rows); text: 1, 8, 32 | implementation | container; InferenceService (text) |
+| Deployment | container; InferenceService on CKF | implementation | both |
 | Library versions | aligned (as now); skewed | RQ4 fault | W5 |
 
 The container matrix is full factorial over image × protocol × datatype × method at batch 32 with
-`null` (288 runs). The `NaN` token is measured where it can matter (the two datasets with missing
-values), and the batch-size sweep is added in W3.
+`null` (V1, V2 and gRPC, FP64 and FP32). The `NaN` token is measured where it can matter (the two
+datasets with missing values), and batch size 1 on the faithful wires.
 
-### 4.3 What "faithful" means on the wire
+### 4.4 What "faithful" means on the wire
 
 Floats are written with the shortest representation that round-trips, so a float64 arrives bit for
 bit, and responses are parsed the same way ([`protocol.py`](../src/parity/serving/protocol.py),
@@ -200,7 +227,25 @@ missing, so a missing categorical reaches `OneHotEncoder(handle_unknown="ignore"
 category and is encoded as all zeros. Scoring that object array in process reproduces the served
 scores bit for bit, and the rows that move are exactly the rows with a missing categorical. The
 forest, boosting models and XGBoost convert the object array to floats, so `None` becomes NaN and
-they are unaffected.
+they are unaffected. The same 365 rows move end to end on Charmed Kubeflow (an InferenceService with
+the stable rock, V1).
+
+**Worked cases from W3.**
+
+- *Version skew behind a protocol choice.* Declared with `protocolVersion: v2`, every scikit-learn,
+  XGBoost and LightGBM model lands on MLServer 1.5.0 (scikit-learn 1.4.1, NumPy 1.26) instead of the
+  KServe server (scikit-learn 1.5.2). LogisticRegression probabilities move on every row of every
+  dataset, by up to 0.15. Stage-by-stage ablation in MLServer's environment: every preprocessing
+  step (imputers, one-hot encoder, scaler) is identical; only `predict_proba` differs. scikit-learn
+  1.5 pickles `multi_class='deprecated'`, which 1.4.1 doesn't know, so it takes the multinomial
+  branch and returns `softmax([-d, d]) = sigmoid(2d)`; the served scores equal `sigmoid(2d)` to
+  3e-16. Labels keep their sign, so `predict()` and decisions at 0.5 agree; every other threshold
+  flips. HistGradientBoosting can't be unpickled at all (`_RemainderColsList`).
+- *Batch size in the model's own library.* LogisticRegression on dense inputs (credit-g,
+  creditcard-fraud) scores batches of one or two rows differently from batches of eight or more
+  (up to 18 ULP): scikit-learn does the same in process, and the served batch-1 scores equal the
+  in-process batch-1 scores bit for bit. The cause is the BLAS kernel chosen for tiny matrices, not
+  the server. Adult's pipeline produces a sparse matrix and is unaffected.
 
 ## 7. Consequence (RQ3)
 
@@ -244,10 +289,15 @@ reproduce it fails.
   quota with eight threads, so it may finish them in orders the in-process estimate never saw. A
   forest difference above its floor is therefore checked by re-running before it is called a
   divergence.
-- *Container vs pod.* The container path skips the storage initializer, Knative and Istio. The W3
-  InferenceService path checks that the container results carry over.
-- *One batch size so far.* Batch 32. A score that depends on batch composition (BLAS blocking in
-  logistic regression, padding in transformers) is only visible in the W3 sweep.
+- *Container vs pod.* The container path skips the storage initializer, Knative and Istio; the
+  InferenceService path measures them, but enters at Knative's local gateway, not the user-facing
+  ingress (Dex authentication, `istio-ingressgateway`).
+- *Batch size 1 on a prefix.* The batch-1 sweep replays the first 1,000 golden rows per model, not
+  all of them; a batch effect is a property of each row's computation, so a prefix shows it, but its
+  rate is estimated on fewer rows.
+- *Sentence pairs.* huggingfaceserver takes no pairs, so MNLI is sent as `premise [SEP] hypothesis`.
+  For DeBERTa-v3 (no token-type embeddings) that is the pair encoding; for a model with token
+  types it would not be.
 
 **Construct.**
 - *What counts as a divergence* is a choice (§2.3). The tier split keeps implementation and
@@ -274,7 +324,7 @@ confirmed by an in-process reproduction, not by a rate.
 |---|---|---|
 | W1 | Corpus, reference path, noise floor | done |
 | W2 | Container harness; upstream images and rocks vs the reference; first tables; this document | done: [results/serving/](../results/serving/) |
-| W3 | InferenceService path on Charmed Kubeflow; MLServer, huggingfaceserver, gRPC, batch sizes; the full RQ1 matrix | |
+| W3 | InferenceService path on Charmed Kubeflow; MLServer, huggingfaceserver, gRPC, batch sizes; the full RQ1 matrix | done: [results/serving/](../results/serving/) |
 | W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | |
 | W5 | RQ3; RQ4 gate and fault injection | |
 | W6-W7 | Paper, v0.1, arXiv (28 December 2026) | |
