@@ -34,6 +34,9 @@ dependencies = [
 [project.optional-dependencies]
 # The two transformer classifiers. CPU-only torch comes from the PyTorch CPU index (see below).
 text = ["huggingface-hub>=0.26", "torch>=2.9", "transformers>=4.57"]
+# The InferenceService path, run where kubectl reaches a Charmed Kubeflow cluster: uploads
+# models to the profile's MinIO.
+cluster = ["boto3>=1.35"]
 
 [project.scripts]
 parity = "parity.cli:app"
