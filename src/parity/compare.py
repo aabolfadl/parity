@@ -169,11 +169,65 @@ def _decisions(
         row[f"flip_rate_{policy}_hi"] = hi
 
 
+def compare_text(
+    row: dict[str, Any], sidecar: dict[str, Any], frame: pd.DataFrame, ws: Workspace
+) -> dict[str, Any]:
+    """A text classifier's run against its reference (one example per forward pass).
+
+    label   served class vs the reference's argmax
+    logits  bit-identical rows, largest float32 ULP distance, argmax flips
+    proba   huggingfaceserver rounds probabilities to four decimals, so besides the raw
+            difference the comparator counts rows *not* explained by that rounding
+    """
+    rec = sidecar["record"]
+    ref_dir = ws.reference_dir(rec["dataset"])
+    ref = pd.read_parquet(ref_dir / f"{rec['model']}.parquet")
+    classes: list[str] = json.loads((ref_dir / f"{rec['model']}.json").read_text())["classes"]
+    idx = pd.Index(ref["row_id"]).get_indexer(frame["row_id"])
+    if (idx < 0).any():
+        raise ValueError(f"{sidecar['path']} {rec['dataset']}: unknown row ids")
+    ref = ref.iloc[idx].reset_index(drop=True)
+    ok = frame["ok"].to_numpy(dtype=bool)
+    n_ok = int(ok.sum())
+    row.update(rows=len(frame), rows_ok=n_ok, rows_failed=len(frame) - n_ok)
+    if n_ok == 0:
+        row["divergent"] = True
+        return row
+    expected = ref["decision"].to_numpy()[ok]
+    out = frame[[c for c in frame.columns if c.startswith("out_")]].to_numpy(np.float64)[ok]
+    if sidecar["output_kind"] == "label":
+        served = np.array([classes[int(i)] for i in out[:, 0]])
+        flips = int((served != expected).sum())
+        row.update(label_vs_predict_rows=flips, label_flips=flips, divergent=flips > 0)
+        return row
+    column = "logit" if sidecar["output_kind"] == "logits" else "prob"
+    reference = ref[[f"{column}_{c}" for c in classes]].to_numpy(np.float64)[ok]
+    equal = (out.view(np.uint64) == reference.view(np.uint64)).all(axis=1)
+    flips = int((np.array(classes)[out.argmax(axis=1)] != expected).sum())
+    row.update(
+        rows_bit_identical=int(equal.sum()),
+        rows_differing=int((~equal).sum()),
+        max_abs_diff=float(np.abs(out - reference).max()),
+        label_flips=flips,
+        flips_fixed=flips,
+    )
+    if column == "logit":
+        ulps = numerics.ulp_distance(out.astype(np.float32), reference.astype(np.float32))
+        row.update(served_dtype="float32", max_ulp=int(ulps.max()))
+    else:
+        rounded = np.round(reference, 4)
+        row["rows_beyond_rounding"] = int((np.abs(out - rounded) > 1e-12).any(axis=1).sum())
+    row["divergent"] = flips > 0 or row["rows_differing"] > 0
+    return row
+
+
 def compare_one(
     sidecar: dict[str, Any], frame: pd.DataFrame | None, ws: Workspace
 ) -> dict[str, Any]:
     row = _base(sidecar)
     rec = sidecar["record"]
+    if frame is not None and rec.get("task") == "text":
+        return compare_text(row, sidecar, frame, ws)
     if frame is None:
         row.update(rows=rec["n_golden"], rows_ok=0, rows_failed=rec["n_golden"])
         row.update(error=sidecar["error"]["stage"], divergent=True)

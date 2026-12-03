@@ -197,3 +197,50 @@ def test_a_prefix_of_the_golden_set_is_compared_row_by_row(tmp_path: Path) -> No
     served = _served(SCORES).iloc[:3].reset_index(drop=True)
     row = compare.compare_one(_sidecar("upstream.proba.v1.null.b1", "proba", 8), served, ws)
     assert (row["rows"], row["rows_ok"], row["rows_bit_identical"]) == (3, 3, 3)
+
+
+def _text_ws(tmp_path: Path) -> Workspace:
+    ws = Workspace(tmp_path)
+    d = ws.reference_dir("t")
+    d.mkdir(parents=True)
+    logits = np.array([[2.0, -1.0], [-0.5, 0.25], [0.1, 0.3]], dtype=np.float32).astype(np.float64)
+    probs = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
+    pd.DataFrame(
+        {
+            "row_id": [0, 1, 2],
+            "label": ["neg", "pos", "pos"],
+            "decision": ["neg", "pos", "pos"],
+            "logit_neg": logits[:, 0], "logit_pos": logits[:, 1],
+            "prob_neg": probs[:, 0], "prob_pos": probs[:, 1],
+        }
+    ).to_parquet(d / "m.parquet", index=False)  # fmt: skip
+    (d / "m.json").write_text(json.dumps({"classes": ["neg", "pos"], "score_dtype": "float32"}))
+    return ws
+
+
+def _text_sidecar(path_id: str, kind: str) -> dict[str, Any]:
+    return _sidecar(path_id, kind, 3) | {"record": {"dataset": "t", "model": "m", "task": "text"}}
+
+
+def test_text_logits_labels_and_rounded_probabilities(tmp_path: Path) -> None:
+    ws = _text_ws(tmp_path)
+    ref = pd.read_parquet(ws.reference_dir("t") / "m.parquet")
+    frame = pd.DataFrame({"row_id": [0, 1, 2], "ok": [True] * 3, "status": [200] * 3})
+    exact = frame.assign(out_0=ref["logit_neg"], out_1=ref["logit_pos"])
+    row = compare.compare_one(
+        _text_sidecar("isvc.kserve.rock-stable.logits.v1.null.b8", "logits"), exact, ws
+    )
+    assert (row["rows_bit_identical"], row["max_ulp"], row["label_flips"]) == (3, 0, 0)
+
+    labels = frame.assign(out_0=[0.0, 1.0, 0.0])  # the third row flips to "neg"
+    row = compare.compare_one(
+        _text_sidecar("isvc.kserve.rock-stable.label.v1.null.b8", "label"), labels, ws
+    )
+    assert (row["label_flips"], row["divergent"]) == (1, True)
+
+    rounded = frame.assign(out_0=ref["prob_neg"].round(4), out_1=ref["prob_pos"].round(4))
+    row = compare.compare_one(
+        _text_sidecar("isvc.kserve.rock-stable.proba.v1.null.b8", "proba"), rounded, ws
+    )
+    assert row["rows_beyond_rounding"] == 0
+    assert row["rows_differing"] == 3  # rounding alone moves every row

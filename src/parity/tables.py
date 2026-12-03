@@ -148,7 +148,8 @@ def _faithful_b32(cmp: pd.DataFrame) -> pd.DataFrame:
         (cmp["tier"] == "implementation")
         & (cmp["batch_size"] == 32)
         & cmp["rows_limit"].isna()
-        & (cmp["output_kind"] != "label"),
+        & (cmp["output_kind"] != "label")
+        & cmp["model"].isin(FAMILIES),
     )
 
 
@@ -470,6 +471,36 @@ def batch_sizes(cmp: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def text_runs(cmp: pd.DataFrame) -> pd.DataFrame:
+    """The text classifiers on huggingfaceserver, by output and batch size."""
+    t = _where(cmp, ~cmp["model"].isin(FAMILIES))
+    rows: list[dict[str, Any]] = []
+    for _, r in t.sort_values(["dataset", "method", "batch_size"]).iterrows():
+        kind = str(r["output_kind"])
+        rows.append(
+            {
+                "model": r["dataset"],
+                "output": {"label": "label", "proba": "probabilities", "logits": "logits"}[kind],
+                "batch": int(r["batch_size"]),
+                "rows": f"{int(r['rows_ok']):,} / {int(r['rows']):,}",
+                "label flips": int(r["label_flips"]) if _present(r.get("label_flips")) else "-",
+                "bit-identical": f"{int(r['rows_bit_identical']):,}"
+                if _present(r.get("rows_bit_identical"))
+                else "-",
+                "max ULP (float32)": _ulp(int(r["max_ulp"]))
+                if kind == "logits" and _present(r.get("max_ulp"))
+                else "-",
+                "largest abs Δ": _sci(float(r["max_abs_diff"]))
+                if _present(r.get("max_abs_diff"))
+                else "-",
+                "rows beyond 4-decimal rounding": int(r["rows_beyond_rounding"])
+                if kind == "proba" and _present(r.get("rows_beyond_rounding"))
+                else "-",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def cluster_images(cmp_sidecars: list[dict[str, Any]]) -> pd.DataFrame:
     """The images the InferenceServices actually ran, from the probe run inside each pod."""
     seen: dict[str, dict[str, Any]] = {}
@@ -564,6 +595,17 @@ def write(
         "FP64 and gRPC FP64 (upstream image). The reference scores the whole golden set in one "
         "call; a run beyond the noise floor moved scores, even if no decision flipped.",
         _md(batch_sizes(cmp)),
+    ]
+    text = text_runs(cmp)
+    if not text.empty:
+        sections += [
+            "## 5b. Text classifiers on huggingfaceserver (InferenceServices)",
+            "Sentence pairs travel as one string, `premise [SEP] hypothesis` (the server takes no "
+            "pairs). The reference scores one example per forward pass; a batch pads every "
+            "example to the longest one in it.",
+            _md(text),
+        ]
+    sections += [
         "## 6. Configuration: sklearnserver's default returns `predict()`",
         f"Served labels equal the reference's own `predict()` on "
         f"{labelled - bad:,} of {labelled:,} rows"
