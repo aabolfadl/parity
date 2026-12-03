@@ -243,3 +243,38 @@ def decode(body: bytes, protocol: Protocol, n_rows: int) -> Decoded:
         raw = np.asarray(out["data"], dtype=np.float64).reshape(out["shape"])
         _check_exact(raw, datatype)
     return Decoded(values=_rows(raw, n_rows), datatype=datatype)
+
+
+# ---------------------------------------------------------------------------- text
+
+# huggingfaceserver (KServe 0.17) takes no sentence pairs: V1 lists or dicts of two strings are
+# refused (HTTP 500), and a V2 BYTES tensor of shape [n, 2] is flattened into 2n separate
+# sentences. A pair therefore travels as one string with the tokenizer's separator token
+# between the two sentences.
+PAIR_SEPARATOR = " [SEP] "
+
+
+def text_instances(rows: list[tuple[str, ...]]) -> list[str]:
+    return [PAIR_SEPARATOR.join(r) for r in rows]  # a single sentence joins to itself
+
+
+def encode_text(texts: list[str], config: RequestConfig) -> bytes:
+    if config.protocol != "v1":
+        raise ValueError("text is replayed over V1 (V2 BYTES answers are stringified dicts)")
+    return json.dumps({"instances": texts}, separators=(",", ":")).encode()
+
+
+def decode_text(body: bytes, n_rows: int) -> Decoded:
+    """V1 predictions: a class index per row, or one {class index: value} dict per row
+    (--return_probabilities, --return_raw_logits), as a float64 matrix in class order."""
+    predictions = json.loads(body)["predictions"]
+    if len(predictions) != n_rows:
+        raise ValueError(f"expected {n_rows} predictions, got {len(predictions)}")
+    if predictions and isinstance(predictions[0], dict):
+        k = len(predictions[0])
+        values = np.array(
+            [[float(p[str(j)]) for j in range(k)] for p in predictions], dtype=np.float64
+        )
+    else:
+        values = np.asarray(predictions, dtype=np.float64).reshape(n_rows, 1)
+    return Decoded(values=values, datatype=None)

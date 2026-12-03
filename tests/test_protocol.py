@@ -164,3 +164,17 @@ def test_v2_can_ask_for_named_outputs() -> None:
     assert "outputs" not in json.loads(encode(np.zeros((1, 2)), RequestConfig("v2")))
     with pytest.raises(ValueError, match="V1 cannot"):
         encode(np.zeros((1, 2)), RequestConfig("v1"), ("predict_proba",))
+
+
+def test_text_pairs_are_joined_with_the_separator_token() -> None:
+    from parity.serving.protocol import decode_text, encode_text, text_instances
+
+    texts = text_instances([("a premise", "a hypothesis"), ("one sentence",)])
+    assert texts == ["a premise [SEP] a hypothesis", "one sentence"]
+    assert json.loads(encode_text(texts, RequestConfig("v1")))["instances"] == texts
+    labels = decode_text(b'{"predictions":[1,0]}', 2)
+    assert labels.values.tolist() == [[1.0], [0.0]]
+    probs = decode_text(b'{"predictions":[{"0":0.9994,"1":0.0002,"2":0.0004}]}', 1)
+    assert probs.values.tolist() == [[0.9994, 0.0002, 0.0004]]
+    with pytest.raises(ValueError, match="over V1"):
+        encode_text(texts, RequestConfig("v2"))

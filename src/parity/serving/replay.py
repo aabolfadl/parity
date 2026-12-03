@@ -28,8 +28,10 @@ from parity.serving.protocol import (
     RequestConfig,
     decode,
     decode_grpc,
+    decode_text,
     encode,
     encode_grpc,
+    encode_text,
     url_path,
 )
 
@@ -159,32 +161,44 @@ def _grpc_sender(endpoint: Endpoint, config: RequestConfig, timeout: float) -> S
     return send
 
 
-def replay(
+def replay_text(
     session: requests.Session,
     endpoint: Endpoint,
-    X: NDArray[np.float64],
+    texts: list[str],
     config: RequestConfig,
-    timeout: float = 120,
-    request_outputs: tuple[str, ...] = (),
+    timeout: float = 300,
 ) -> Replay:
-    if request_outputs and config.protocol != "v2":
-        raise ValueError("named outputs are a V2 REST feature here")
-    send = (
-        _grpc_sender(endpoint, config, timeout)
-        if config.protocol == "grpc"
-        else _rest_sender(session, endpoint, config, timeout, request_outputs)
-    )
-    n = len(X)
+    """The text classifiers: one V1 request per batch of sentences (or joined pairs)."""
+    url = endpoint.url(config)
+    headers = {**JSON, **dict(endpoint.headers)}
+
+    def send(batch: list[str]) -> tuple[int, Decoded | None, str | None, int]:
+        body = encode_text(batch, config)
+        try:
+            resp = session.post(url, data=body, headers=headers, timeout=timeout)
+        except requests.RequestException as e:
+            return 0, None, f"{type(e).__name__}: {e}"[:500], len(body)
+        if resp.status_code != 200:
+            return resp.status_code, None, resp.text[:500], len(body)
+        try:
+            return 200, decode_text(resp.content, len(batch)), None, len(body)
+        except (ValueError, KeyError) as e:
+            return 200, None, f"undecodable response: {e}"[:500], len(body)
+
+    return _loop(texts, config.batch_size, send)
+
+
+def _loop(rows: Any, batch_size: int, send: Callable[[Any], Any]) -> Replay:
+    n = len(rows)
     outputs: NDArray[np.float64] | None = None
     ok = np.zeros(n, dtype=bool)
     status = np.zeros(n, dtype=np.int16)
     batches: list[BatchOutcome] = []
     datatypes: list[str] = []
-
-    for start in range(0, n, config.batch_size):
-        stop = min(n, start + config.batch_size)
+    for start in range(0, n, batch_size):
+        stop = min(n, start + batch_size)
         t0 = time.perf_counter()
-        code, decoded, error, size = send(X[start:stop])
+        code, decoded, error, size = send(rows[start:stop])
         latency = time.perf_counter() - t0
         if decoded is not None:
             if outputs is None:
@@ -200,7 +214,24 @@ def replay(
                     datatypes.append(decoded.datatype)
         status[start:stop] = code
         batches.append(BatchOutcome(start, stop, code, latency, size, error))
-
     if outputs is None:
         outputs = np.full((n, 1), np.nan)
     return Replay(outputs, ok, status, batches, datatypes)
+
+
+def replay(
+    session: requests.Session,
+    endpoint: Endpoint,
+    X: NDArray[np.float64],
+    config: RequestConfig,
+    timeout: float = 120,
+    request_outputs: tuple[str, ...] = (),
+) -> Replay:
+    if request_outputs and config.protocol != "v2":
+        raise ValueError("named outputs are a V2 REST feature here")
+    send = (
+        _grpc_sender(endpoint, config, timeout)
+        if config.protocol == "grpc"
+        else _rest_sender(session, endpoint, config, timeout, request_outputs)
+    )
+    return _loop(X, config.batch_size, send)
