@@ -1,15 +1,18 @@
 """The KServe model servers parity drives, and the two builds of each.
 
-Each runtime exists twice:
+Each runtime exists in up to three builds:
 
-  upstream  the image KServe publishes for the release (``kserve/<runtime>:v0.17.0``)
-  rock      Canonical's rebuild from ``canonical/kserve-rocks``, the image Charmed Kubeflow
-            actually deploys
+  upstream     the image KServe publishes for the release (``kserve/<runtime>:v0.17.0``)
+  rock         Canonical's rebuild from ``canonical/kserve-rocks`` that the ``kserve-controller``
+               charm on ``canonical/kserve-operators`` main deploys by default
+               (``charms/kserve-controller/src/default-custom-images.json``, commit 0de5a3c,
+               12 November 2026)
+  rock-stable  the rebuild the ``0.17/stable`` charm (revision 1366, Charmed Kubeflow 1.11)
+               actually deployed on the week-3 cluster, read from its ClusterServingRuntimes on
+               3 December 2026. For sklearnserver and xgbserver it is an older build than main's
 
-The rock references are the defaults of the ``kserve-controller`` charm
-(``charms/kserve-controller/src/default-custom-images.json`` on ``canonical/kserve-operators``
-main, commit 0de5a3c, 12 November 2026). Image *digests* are resolved and recorded at run time,
-so a tag that moves later cannot silently change a result.
+Image *digests* are resolved and recorded at run time, so a tag that moves later cannot
+silently change a result.
 
 The container settings copy the charm's ``ServingRuntime`` manifests
 (``src/templates/serving_runtimes_manifests.yaml.j2``): the same arguments (including
@@ -23,17 +26,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-ImageSource = Literal["upstream", "rock"]
-IMAGE_SOURCES: tuple[ImageSource, ...] = ("upstream", "rock")
+# What the server is asked to return (paths.Method). sklearnserver can return either predict()
+# or predict_proba(), chosen by the PREDICT_PROBA environment variable; xgbserver and lgbserver
+# always return the booster's prediction, which for a binary objective is P(positive).
+from parity.serving.paths import IMAGE_SOURCES, ImageSource, Method
 
-# What the server is asked to return. sklearnserver can return either, chosen by the
-# PREDICT_PROBA environment variable; xgbserver and lgbserver always return the booster's
-# prediction, which for a binary:logistic / binary objective is P(positive).
-Method = Literal["predict", "proba", "native"]
+__all__ = ["IMAGE_SOURCES", "RUNTIMES", "ImageSource", "Method", "Runtime", "runtime"]
 
 KSERVE_VERSION = "0.17.0"
 MODEL_DIR = "/mnt/models"
 HTTP_PORT = 8080
+KSERVE_GRPC_PORT = 8081  # kserve.constants.DEFAULT_GRPC_PORT; gRPC is on by default
 
 # The ServingRuntime resources and security context Charmed Kubeflow ships.
 CPU_LIMIT = "1"
@@ -48,6 +51,7 @@ class Runtime:
     extra_args: tuple[str, ...]
     model_extensions: tuple[str, ...]  # files the server's load() accepts in model_dir
     methods: tuple[Method, ...]
+    grpc_port: int = KSERVE_GRPC_PORT
 
     def args(self, model_name: str) -> list[str]:
         return [
@@ -78,6 +82,7 @@ RUNTIMES: dict[str, Runtime] = {
         images={
             "upstream": f"docker.io/kserve/sklearnserver:v{KSERVE_VERSION}",
             "rock": "docker.io/charmedkubeflow/sklearnserver:0.17.0-f21ce1c-20261110140307",
+            "rock-stable": "docker.io/charmedkubeflow/sklearnserver:0.17.0-58a95a5",
         },
         extra_args=(),
         model_extensions=(".joblib", ".pkl", ".pickle"),
@@ -89,6 +94,7 @@ RUNTIMES: dict[str, Runtime] = {
         images={
             "upstream": f"docker.io/kserve/xgbserver:v{KSERVE_VERSION}",
             "rock": "docker.io/charmedkubeflow/xgbserver:0.17.0-5f4a278-20260825092923",
+            "rock-stable": "docker.io/charmedkubeflow/xgbserver:0.17.0-dfa4177",
         },
         extra_args=("--nthread=1",),
         model_extensions=(".bst", ".json", ".ubj"),
@@ -100,6 +106,7 @@ RUNTIMES: dict[str, Runtime] = {
         images={
             "upstream": f"docker.io/kserve/lgbserver:v{KSERVE_VERSION}",
             "rock": "docker.io/charmedkubeflow/lgbserver:0.17.0-1ddb2d3",
+            "rock-stable": "docker.io/charmedkubeflow/lgbserver:0.17.0-1ddb2d3",  # same build
         },
         extra_args=("--nthread=1",),
         model_extensions=(".bst",),
