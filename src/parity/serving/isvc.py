@@ -50,13 +50,13 @@ from parity import provenance
 from parity.serving import container, replay, staging
 from parity.serving.cluster import ObjectStore, kubectl, kubectl_json, service_ip
 from parity.serving.paths import ImageSource, Method, Server, ServingPath
-from parity.serving.protocol import RequestConfig
+from parity.serving.protocol import PAIR_SEPARATOR, RequestConfig, text_instances
 from parity.serving.runtimes import RUNTIMES
 from parity.workspace import ModelRecord, Workspace
 
 Log = Callable[[str], None]
-VariantName = Literal["v1", "v2", "mlflow"]
-VARIANTS: tuple[VariantName, ...] = ("v1", "v2", "mlflow")
+VariantName = Literal["v1", "v2", "mlflow", "hf"]
+VARIANTS: tuple[VariantName, ...] = ("v1", "v2", "mlflow", "hf")
 GATEWAY = ("knative-local-gateway", "kubeflow")
 
 _DATASET = {
@@ -66,6 +66,12 @@ _DATASET = {
     "give-me-some-credit": "gm",
     "adult": "ad",
     "creditcard-fraud": "cf",
+    "sst2-distilbert": "s2",
+    "mnli-deberta-xsmall": "mn",
+}
+_MODEL = {
+    "distilbert-base-uncased-finetuned-sst-2-english": "dbert",
+    "nli-deberta-v3-xsmall": "deb3",
 }
 _FORMAT = {"sklearn": "sklearn", "xgboost": "xgboost", "lightgbm": "lightgbm"}
 REST_V1_WIRES = ("v1", "v2-fp64", "v2-fp32")
@@ -84,9 +90,29 @@ class Variant:
     env: tuple[tuple[str, str], ...]
     asks: tuple[tuple[Method, tuple[str, ...]], ...]  # (method, V2 output names) per replay
     wires: tuple[str, ...]
+    args: tuple[str, ...] = ()  # server flags (huggingfaceserver's output switches)
 
 
 def variants_for(record: ModelRecord, kinds: Sequence[VariantName]) -> list[Variant]:
+    if record.task == "text":
+        if "hf" not in kinds:
+            return []
+        base = f"p-{_DATASET[record.dataset]}-{_MODEL[record.model]}"
+        flags = dict(RUNTIMES["huggingfaceserver"].method_args)
+        return [
+            Variant(
+                f"{base}-{m[:3]}",
+                "hf",
+                "huggingface",
+                None,
+                "staged",
+                (),
+                ((m, ()),),
+                ("v1",),
+                flags.get(m, ()),
+            )
+            for m in ("label", "proba", "logits")
+        ]
     fmt = _FORMAT[record.flavor]
     base = f"p-{_DATASET[record.dataset]}-{record.model}"
     out: list[Variant] = []
@@ -129,6 +155,8 @@ def manifest(variant: Variant, namespace: str, storage_uri: str) -> dict[str, An
         model["protocolVersion"] = variant.protocol_version
     if variant.env:
         model["env"] = [{"name": k, "value": v} for k, v in variant.env]
+    if variant.args:
+        model["args"] = list(variant.args)
     return {
         "apiVersion": "serving.kserve.io/v1beta1",
         "kind": "InferenceService",
@@ -235,7 +263,8 @@ def _write(ws: Workspace, path: ServingPath, record: ModelRecord, sidecar: dict[
 
 
 def _output_kind(method: Method) -> str:
-    return {"predict": "label", "proba": "proba", "native": "score"}[method]
+    return {"predict": "label", "label": "label", "proba": "proba", "native": "score",
+            "logits": "logits"}[method]  # fmt: skip
 
 
 def serve_variant(
@@ -268,7 +297,18 @@ def serve_variant(
     ready_s = round(time.monotonic() - t0, 1)
     pod = describe(variant.name, namespace)
     server, source, runtime_name = _server(pod, record)
-    row_ids, X = staging.golden_matrix(record, ws)
+    if record.task == "text":
+        golden = pd.read_parquet(record.golden_path)
+        schema = json.loads((ws.corpus_dir(record.dataset) / "schema.json").read_text())
+        row_ids = golden["row_id"].to_numpy()
+        X = text_instances(
+            [
+                tuple(str(v) for v in r)
+                for r in golden[schema["text_fields"]].itertuples(index=False)
+            ]
+        )
+    else:
+        row_ids, X = staging.golden_matrix(record, ws)
     if rows is not None:
         row_ids, X = row_ids[:rows], X[:rows]
     host = (obj.get("status", {}).get("address", {}).get("url") or "").removeprefix("http://")
@@ -311,7 +351,11 @@ def serve_variant(
                         "path": path.id,
                         "method": method,
                         "output_kind": _output_kind(method),
-                        "request": {**asdict(config), "outputs": list(outputs)},
+                        "request": {
+                            **asdict(config),
+                            "outputs": list(outputs),
+                            **({"pair_separator": PAIR_SEPARATOR} if record.task == "text" else {}),
+                        },
                         "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
                     }
                     if not ready:
@@ -322,7 +366,11 @@ def serve_variant(
                         _write(ws, path, record, sidecar, None)
                         results.append(sidecar)
                         continue
-                    result = replay.replay(session, endpoint, X, config, request_outputs=outputs)
+                    result = (
+                        replay.replay_text(session, endpoint, X, config)  # pyright: ignore[reportArgumentType]
+                        if record.task == "text"
+                        else replay.replay(session, endpoint, X, config, request_outputs=outputs)  # pyright: ignore[reportArgumentType]
+                    )
                     frame = pd.DataFrame(
                         {"row_id": row_ids, "ok": result.ok, "status": result.status}
                     )
@@ -362,9 +410,12 @@ def run(
     gateway_ip = service_ip(*GATEWAY)
     uploads: dict[tuple[str, str], str] = {}
     tabular = [r for r in records if r.task == "tabular"]
+    text = [r for r in records if r.task == "text"]
     # Staging writes files (LightGBM's export): do it once per model, before any thread runs.
+    # Text models were staged where their MLflow artifacts live; here only checked.
     staged = {r.key: staging.stage(r, ws, RUNTIMES[r.runtime]) for r in tabular}
-    jobs = [(r, v) for r in tabular for v in variants_for(r, kinds)]
+    staged |= {r.key: staging.load_staged(r, ws) for r in text}
+    jobs = [(r, v) for r in tabular + text for v in variants_for(r, kinds)]
     log(f"{len(jobs)} InferenceServices in {namespace}, {workers} at a time; gateway {gateway_ip}")
     results: list[dict[str, Any]] = []
 

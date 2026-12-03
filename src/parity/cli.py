@@ -296,7 +296,10 @@ def isvc_cmd(
     ] = "ahmed",
     variant: Annotated[
         list[str] | None,
-        typer.Option(help="v1 (KServe's server), v2 (what KServe picks for V2), mlflow."),
+        typer.Option(
+            help="v1 (KServe's server), v2 (what KServe picks for V2), mlflow, hf (the text "
+            "classifiers on huggingfaceserver)."
+        ),
     ] = None,
     batch_size: Annotated[
         list[int] | None, typer.Option("--batch-size", "-b", help="Rows per request.")
@@ -321,12 +324,10 @@ def isvc_cmd(
     records = [
         r
         for r in sorted(ws.read_index().values(), key=lambda r: r.key)
-        if r.task == "tabular"
-        and (not dataset or r.dataset in dataset)
-        and (not model or r.model in model)
+        if (not dataset or r.dataset in dataset) and (not model or r.model in model)
     ]
     if not records:
-        raise typer.BadParameter("no tabular models match")
+        raise typer.BadParameter("no models match")
     results = isvc.run(
         ws,
         records,
