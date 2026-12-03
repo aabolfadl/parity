@@ -47,7 +47,7 @@ import pandas as pd
 import requests
 
 from parity import provenance
-from parity.serving import replay, staging
+from parity.serving import container, replay, staging
 from parity.serving.cluster import ObjectStore, kubectl, kubectl_json, service_ip
 from parity.serving.paths import ImageSource, Method, Server, ServingPath
 from parity.serving.protocol import RequestConfig
@@ -185,6 +185,14 @@ def describe(name: str, namespace: str) -> dict[str, Any]:
         c["name"]: c for c in pod["spec"]["containers"] + pod["spec"].get("initContainers", [])
     }
     out: dict[str, Any] = {"pod": pod["metadata"]["name"], "node": pod["spec"].get("nodeName")}
+    # The same standard-library probe the container path runs, inside the predictor itself:
+    # Python, every installed distribution, NumPy's BLAS, the OS release.
+    probe = kubectl("exec", "-n", namespace, out["pod"], "-c", "kserve-container", "--",
+                    "python", "-c", container._PROBE, check=False, timeout=120)  # fmt: skip
+    try:
+        out["environment"] = json.loads(probe.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        out["environment"] = None
     for cname in ("kserve-container", "storage-initializer"):
         c, s = containers.get(cname), statuses.get(cname, {})
         if c is None:
