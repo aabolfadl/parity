@@ -199,3 +199,15 @@ def stage(record: ModelRecord, ws: Workspace, runtime: Runtime) -> StagedModel:
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps(staged.as_dict(), indent=2) + "\n")
     return staged
+
+
+def load_staged(record: ModelRecord, ws: Workspace) -> StagedModel:
+    """A model staged earlier (staging.json), after checking its file still has the recorded
+    SHA-256: where the MLflow artifact is absent, as on the cluster's node for the text models
+    (scripts/stage_text_from_hub.py rebuilds their directories byte for byte)."""
+    sidecar = ws.staged_dir(record.dataset, record.model) / "staging.json"
+    staged = StagedModel(**json.loads(sidecar.read_text()))
+    path = Path(staged.path) / staged.model_file
+    if _sha256(path) != staged.sha256:
+        raise StagingError(f"{record.key}: {path} does not match its recorded SHA-256")
+    return staged
