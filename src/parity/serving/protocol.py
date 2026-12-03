@@ -123,13 +123,17 @@ def _jsonable(x: NDArray[Any], missing: Missing) -> list[Any]:
     return obj.tolist()
 
 
-def encode(X: NDArray[np.float64], config: RequestConfig) -> bytes:
-    """The request body for one batch of rows."""
+def encode(X: NDArray[np.float64], config: RequestConfig, outputs: tuple[str, ...] = ()) -> bytes:
+    """The request body for one batch of rows. ``outputs`` names the V2 outputs to ask for:
+    MLServer's scikit-learn and XGBoost runtimes return ``predict`` unless a request asks for
+    ``predict_proba``."""
     if X.ndim != 2:
         raise ValueError("X must be a 2-D matrix of rows")
     if config.protocol == "grpc":
         raise ValueError("use encode_grpc for gRPC")
     if config.protocol == "v1":
+        if outputs:
+            raise ValueError("V1 cannot ask for named outputs")
         payload: dict[str, Any] = {"instances": _jsonable(X, config.missing)}
     else:
         data = X.astype(np.float32) if config.datatype == "FP32" else X
@@ -143,6 +147,8 @@ def encode(X: NDArray[np.float64], config: RequestConfig) -> bytes:
                 }
             ]
         }
+        if outputs:
+            payload["outputs"] = [{"name": name} for name in outputs]
     text = json.dumps(payload, allow_nan=config.missing == "nan", separators=(",", ":"))
     return text.encode()
 

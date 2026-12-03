@@ -156,3 +156,11 @@ def test_decode_grpc_typed_and_raw_outputs() -> None:
     lab = labels.outputs.add(name="o", datatype="INT64", shape=[3])
     lab.contents.int64_contents.extend([0, 1, 1])
     assert decode_grpc(labels, 3).values[:, 0].tolist() == [0.0, 1.0, 1.0]
+
+
+def test_v2_can_ask_for_named_outputs() -> None:
+    body = json.loads(encode(np.zeros((1, 2)), RequestConfig("v2"), ("predict_proba",)))
+    assert body["outputs"] == [{"name": "predict_proba"}]
+    assert "outputs" not in json.loads(encode(np.zeros((1, 2)), RequestConfig("v2")))
+    with pytest.raises(ValueError, match="V1 cannot"):
+        encode(np.zeros((1, 2)), RequestConfig("v1"), ("predict_proba",))

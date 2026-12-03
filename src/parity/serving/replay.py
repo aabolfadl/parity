@@ -100,13 +100,17 @@ Sender = Callable[[NDArray[np.float64]], tuple[int, Decoded | None, str | None, 
 
 
 def _rest_sender(
-    session: requests.Session, endpoint: Endpoint, config: RequestConfig, timeout: float
+    session: requests.Session,
+    endpoint: Endpoint,
+    config: RequestConfig,
+    timeout: float,
+    outputs: tuple[str, ...] = (),
 ) -> Sender:
     url = endpoint.url(config)
     headers = {**JSON, **dict(endpoint.headers)}
 
     def send(batch: NDArray[np.float64]) -> tuple[int, Decoded | None, str | None, int]:
-        body = encode(batch, config)
+        body = encode(batch, config, outputs)
         try:
             resp = session.post(url, data=body, headers=headers, timeout=timeout)
         except requests.RequestException as e:
@@ -161,11 +165,14 @@ def replay(
     X: NDArray[np.float64],
     config: RequestConfig,
     timeout: float = 120,
+    request_outputs: tuple[str, ...] = (),
 ) -> Replay:
+    if request_outputs and config.protocol != "v2":
+        raise ValueError("named outputs are a V2 REST feature here")
     send = (
         _grpc_sender(endpoint, config, timeout)
         if config.protocol == "grpc"
-        else _rest_sender(session, endpoint, config, timeout)
+        else _rest_sender(session, endpoint, config, timeout, request_outputs)
     )
     n = len(X)
     outputs: NDArray[np.float64] | None = None
