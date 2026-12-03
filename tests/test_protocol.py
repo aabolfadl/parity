@@ -5,7 +5,14 @@ import json
 import numpy as np
 import pytest
 
-from parity.serving.protocol import RequestConfig, decode, encode, url_path
+from parity.serving.protocol import (
+    RequestConfig,
+    decode,
+    decode_grpc,
+    encode,
+    encode_grpc,
+    url_path,
+)
 
 
 def _matrix(rng: np.random.Generator, n: int = 64, d: int = 7) -> np.ndarray:
@@ -95,3 +102,57 @@ def test_decode_v2_checks_declared_datatype() -> None:
 def test_decode_rejects_wrong_row_count() -> None:
     with pytest.raises(ValueError, match="expected 2 rows"):
         decode(b'{"predictions":[0,1,1]}', "v1", 2)
+
+
+def test_grpc_config_ids_force_native_missing() -> None:
+    assert RequestConfig.parse("grpc-fp64", "null", 32).id == "grpc-fp64.native.b32"
+    assert RequestConfig.parse("grpc-fp32", "nan", 1).id == "grpc-fp32.native.b1"
+    with pytest.raises(ValueError, match="natively"):
+        RequestConfig("grpc", "FP64", "null")
+    with pytest.raises(ValueError, match="natively"):
+        RequestConfig("v2", "FP64", "native")
+    with pytest.raises(ValueError, match="no URL path"):
+        url_path("grpc", "m")
+
+
+def test_grpc_fp64_carries_floats_and_nan_bit_for_bit() -> None:
+    from parity.serving.proto import grpc_predict_v2_pb2 as pb
+
+    X = _matrix(np.random.default_rng(4), n=8, d=3)
+    X[2, 1] = np.nan
+    request = encode_grpc(X, RequestConfig.parse("grpc-fp64"), "m")
+    again = pb.ModelInferRequest.FromString(request.SerializeToString())
+    t = again.inputs[0]
+    assert (again.model_name, t.name, t.datatype, list(t.shape)) == ("m", "input-0", "FP64", [8, 3])
+    got = np.asarray(t.contents.fp64_contents, dtype=np.float64).reshape(8, 3)
+    assert got.tobytes() == X.tobytes()  # NaN payload and -0.0 included
+
+
+def test_grpc_fp32_sends_exactly_the_float32_rounding() -> None:
+    X = _matrix(np.random.default_rng(5), n=8, d=3)
+    X = X[np.all(np.abs(X) < 1e30, axis=1)]
+    t = encode_grpc(X, RequestConfig.parse("grpc-fp32"), "m").inputs[0]
+    got = np.asarray(t.contents.fp32_contents, dtype=np.float32).reshape(list(t.shape))
+    assert got.tobytes() == X.astype(np.float32).tobytes()
+
+
+def test_decode_grpc_typed_and_raw_outputs() -> None:
+    from parity.serving.proto import grpc_predict_v2_pb2 as pb
+
+    probs = np.array([[0.25, 0.75], [0.6, 0.4]])
+    typed = pb.ModelInferResponse(model_name="m")
+    out = typed.outputs.add(name="o", datatype="FP64", shape=[2, 2])
+    out.contents.fp64_contents.extend(probs.reshape(-1).tolist())
+    assert decode_grpc(typed, 2).values.tolist() == probs.tolist()
+
+    raw = pb.ModelInferResponse(model_name="m")
+    raw.outputs.add(name="o", datatype="FP32", shape=[2])
+    raw.raw_output_contents.append(np.array([0.1, 0.9], dtype=np.float32).tobytes())
+    decoded = decode_grpc(raw, 2)
+    assert decoded.datatype == "FP32"
+    assert decoded.values[:, 0].tolist() == np.array([0.1, 0.9], dtype=np.float32).tolist()
+
+    labels = pb.ModelInferResponse(model_name="m")
+    lab = labels.outputs.add(name="o", datatype="INT64", shape=[3])
+    lab.contents.int64_contents.extend([0, 1, 1])
+    assert decode_grpc(labels, 3).values[:, 0].tolist() == [0.0, 1.0, 1.0]
