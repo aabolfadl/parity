@@ -99,9 +99,72 @@ def _export_lightgbm(record: ModelRecord, ws: Workspace) -> tuple[Path, dict[str
     return path, check
 
 
+def _stage_text(record: ModelRecord, ws: Workspace) -> StagedModel:
+    """One Hugging Face directory (config, weights, tokenizer) from the MLflow transformers
+    artifact, which keeps the model under ``model/`` and the tokenizer under
+    ``components/tokenizer/``. huggingfaceserver loads it with AutoModel/AutoTokenizer, so the
+    copy is checked the same way, in process, against the reference logits."""
+    import shutil
+
+    src = artifact_dir(record)
+    out = ws.staged_dir(record.dataset, record.model) / "hf"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for part in (src / "model", src / "components" / "tokenizer"):
+        if not part.is_dir():
+            raise StagingError(f"{record.key}: {part} missing from the MLflow artifact")
+        for f in part.iterdir():
+            if f.is_file():
+                shutil.copy2(f, out / f.name)
+    weights = out / "model.safetensors"
+    if not weights.exists():
+        raise StagingError(f"{record.key}: no model.safetensors in {src / 'model'}")
+    return StagedModel(
+        path=str(out.resolve()),
+        model_file=weights.name,
+        sha256=_sha256(weights),
+        exported=True,
+        positive_index=-1,  # several classes; the comparator works on logits and labels
+        export_check=_check_text(record, ws, out),
+    )
+
+
+def _check_text(
+    record: ModelRecord, ws: Workspace, directory: Path, rows: int = 50
+) -> dict[str, Any]:
+    import torch  # pyright: ignore[reportMissingImports]
+    from transformers import (  # pyright: ignore[reportMissingImports]
+        AutoModelForSequenceClassification,
+        AutoTokenizer,
+    )
+
+    schema = json.loads((ws.corpus_dir(record.dataset) / "schema.json").read_text())
+    golden = pd.read_parquet(record.golden_path).head(rows)
+    ref = pd.read_parquet(ws.reference_dir(record.dataset) / f"{record.model}.parquet").head(rows)
+    model = AutoModelForSequenceClassification.from_pretrained(directory).eval()
+    tokenizer = AutoTokenizer.from_pretrained(directory)
+    names = [model.config.id2label[i].lower() for i in range(model.config.num_labels)]
+    got = []
+    with torch.inference_mode():
+        for texts in golden[schema["text_fields"]].itertuples(index=False):
+            enc = tokenizer(*[str(t) for t in texts], return_tensors="pt", truncation=True)
+            got.append(model(**enc).logits[0].numpy())
+    got_arr = np.stack(got)
+    expected = ref[[f"logit_{n}" for n in names]].to_numpy().astype(np.float32)
+    return {
+        "rows": len(got_arr),
+        "rows_differing": numerics.bitwise_differences(got_arr.astype(np.float32), expected),
+        "max_ulp": int(numerics.ulp_distance(got_arr.astype(np.float32), expected).max()),
+    }
+
+
 def stage(record: ModelRecord, ws: Workspace, runtime: Runtime) -> StagedModel:
-    if record.task != "tabular":
-        raise StagingError(f"{record.key}: only tabular models have a container path so far")
+    if record.task == "text":
+        staged = _stage_text(record, ws)
+        sidecar = ws.staged_dir(record.dataset, record.model) / "staging.json"
+        sidecar.write_text(json.dumps(staged.as_dict(), indent=2) + "\n")
+        return staged
     native = load_native(record)
     positive_index = models.positive_index(native)
 
