@@ -147,9 +147,11 @@ class ServerContainer:
     args: list[str]
     env: dict[str, str]
     model_dir: Path
+    grpc_port_in: int | None = None  # the container's gRPC port, published when given
     name: str = field(default_factory=lambda: f"parity-{uuid.uuid4().hex[:10]}")
     container_id: str | None = None
     port: int | None = None
+    grpc_port: int | None = None
     started_at: float = 0.0
 
     def run_args(self) -> list[str]:
@@ -164,6 +166,7 @@ class ServerContainer:
             "--security-opt", "no-new-privileges",
             "--volume", f"{self.model_dir.resolve()}:{MODEL_DIR}:ro",
             "--publish", f"127.0.0.1::{HTTP_PORT}",
+            *(["--publish", f"127.0.0.1::{self.grpc_port_in}"] if self.grpc_port_in else []),
             *env_flags,
             self.image,
             *self.args,
@@ -172,14 +175,25 @@ class ServerContainer:
     def start(self) -> None:
         self.container_id = docker(*self.run_args(), timeout=120).strip()
         self.started_at = time.perf_counter()
-        mapping = docker("port", self.container_id, f"{HTTP_PORT}/tcp", timeout=30).strip()
-        self.port = int(mapping.splitlines()[0].rsplit(":", 1)[1])
+        self.port = self._host_port(HTTP_PORT)
+        if self.grpc_port_in:
+            self.grpc_port = self._host_port(self.grpc_port_in)
+
+    def _host_port(self, container_port: int) -> int:
+        if self.container_id is None:
+            raise RuntimeError("container not started")
+        mapping = docker("port", self.container_id, f"{container_port}/tcp", timeout=30).strip()
+        return int(mapping.splitlines()[0].rsplit(":", 1)[1])
 
     @property
     def base_url(self) -> str:
         if self.port is None:
             raise RuntimeError("container not started")
         return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def grpc_target(self) -> str | None:
+        return f"127.0.0.1:{self.grpc_port}" if self.grpc_port is not None else None
 
     def running(self) -> bool:
         if self.container_id is None:
