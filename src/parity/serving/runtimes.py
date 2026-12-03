@@ -52,13 +52,16 @@ class Runtime:
     model_extensions: tuple[str, ...]  # files the server's load() accepts in model_dir
     methods: tuple[Method, ...]
     grpc_port: int = KSERVE_GRPC_PORT
+    # Server flags that select what a method returns (huggingfaceserver's output switches).
+    method_args: tuple[tuple[Method, tuple[str, ...]], ...] = ()
 
-    def args(self, model_name: str) -> list[str]:
+    def args(self, model_name: str, method: Method | None = None) -> list[str]:
         return [
             f"--model_name={model_name}",
             f"--model_dir={MODEL_DIR}",
             f"--http_port={HTTP_PORT}",
             *self.extra_args,
+            *(flag for m, flags in self.method_args if m == method for flag in flags),
         ]
 
     def env(self, method: Method) -> dict[str, str]:
@@ -66,12 +69,15 @@ class Runtime:
             return {"PREDICT_PROBA": "true"}
         return {}
 
-    def output_kind(self, method: Method) -> Literal["label", "proba", "score"]:
-        """label: a class per row; proba: one probability per class; score: P(positive)."""
-        if method == "predict":
+    def output_kind(self, method: Method) -> Literal["label", "proba", "score", "logits"]:
+        """label: a class per row; proba: one probability per class; score: P(positive);
+        logits: a transformer's raw class scores."""
+        if method in ("predict", "label"):
             return "label"
         if method == "proba":
             return "proba"
+        if method == "logits":
+            return "logits"
         return "score"
 
 
@@ -111,6 +117,26 @@ RUNTIMES: dict[str, Runtime] = {
         extra_args=("--nthread=1",),
         model_extensions=(".bst",),
         methods=("native",),
+    ),
+    # The text classifiers. The ClusterServingRuntime passes only --model_name; KServe adds the
+    # model directory when storageUri is set. With no output flag the server returns the argmax
+    # class; --return_probabilities returns softmax values rounded to four decimals (encoder
+    # model, KServe 0.17); --return_raw_logits returns the logits.
+    "huggingfaceserver": Runtime(
+        name="huggingfaceserver",
+        model_format="huggingface",
+        images={
+            "upstream": f"docker.io/kserve/huggingfaceserver:v{KSERVE_VERSION}",
+            "rock": "docker.io/charmedkubeflow/huggingfaceserver-cpu:0.17.0-c88de31",
+            "rock-stable": "docker.io/charmedkubeflow/huggingfaceserver-cpu:0.17.0-c88de31",
+        },
+        extra_args=(),
+        model_extensions=(".safetensors",),
+        methods=("label", "proba", "logits"),
+        method_args=(
+            ("proba", ("--return_probabilities",)),
+            ("logits", ("--return_raw_logits",)),
+        ),
     ),
 }
 

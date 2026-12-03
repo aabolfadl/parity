@@ -123,7 +123,7 @@ def serve_model(
                 continue
             server = container.ServerContainer(
                 image=image,
-                args=rt.args(model_name),
+                args=rt.args(model_name, method),
                 env=rt.env(method),
                 model_dir=Path(staged.path),
                 grpc_port_in=rt.grpc_port,
