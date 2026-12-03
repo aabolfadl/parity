@@ -112,43 +112,72 @@ def _where(frame: pd.DataFrame, mask: Any) -> pd.DataFrame:
 
 
 def _cell(group: pd.DataFrame) -> str:
-    """'6/6 identical' or '2 identical + 4 jitter', with any divergent runs called out."""
+    """'18/18 identical' or '12 identical + 6 jitter', with divergent and failed runs called out
+    (a failed run answered no row at all)."""
     n = len(group)
     if n == 0:
         return ""
+    failed = int((group["rows_ok"] == 0).sum())
     identical = int((group["rows_differing"] == 0).sum())
-    divergent = int(group["divergent"].sum())
-    jitter = n - identical - divergent
+    divergent = int(group["divergent"].sum()) - failed
+    jitter = n - identical - divergent - failed
     parts = [f"{identical}/{n} identical"] if identical == n else [f"{identical} identical"]
     if jitter:
         parts.append(f"{jitter} jitter")
     if divergent:
         parts.append(f"**{divergent} divergent**")
+    if failed:
+        parts.append(f"**{failed} failed**")
     return " + ".join(parts)
 
 
+# Where a run was served: (deployment, server, source) and how the table names it.
+GROUPS: list[tuple[tuple[str, str, str], str]] = [
+    (("container", "kserve", "upstream"), "container, KServe server, upstream image"),
+    (("container", "kserve", "rock"), "container, KServe server, rock (kserve-operators main)"),
+    (("container", "kserve", "rock-stable"), "container, KServe server, rock (CKF 1.11)"),
+    (("isvc", "kserve", "rock-stable"), "InferenceService, default protocol: KServe server"),
+    (("isvc", "mlserver", "upstream"), "InferenceService, protocolVersion v2: MLServer 1.5.0"),
+]
+
+
+def _faithful_b32(cmp: pd.DataFrame) -> pd.DataFrame:
+    """Implementation-tier runs over the whole golden set at batch size 32."""
+    return _where(
+        cmp,
+        (cmp["tier"] == "implementation")
+        & (cmp["batch_size"] == 32)
+        & cmp["rows_limit"].isna()
+        & (cmp["output_kind"] != "label"),
+    )
+
+
 def headline(cmp: pd.DataFrame) -> pd.DataFrame:
-    impl = _where(cmp, (cmp["tier"] == "implementation") & (cmp["missing"] == "null"))
+    impl = _faithful_b32(cmp)
     rows: list[dict[str, Any]] = []
-    for family in FAMILIES:
-        fam = _where(impl, impl["model"] == family)
-        if fam.empty:
+    for (deployment, server, source), label in GROUPS:
+        g = _where(
+            impl,
+            (impl["deployment"] == deployment)
+            & (impl["server"] == server)
+            & (impl["source"] == source),
+        )
+        if g.empty:
             continue
-        row: dict[str, Any] = {"model": family, "server": str(fam["runtime"].iloc[0])}
-        for source in ("upstream", "rock"):
-            for wire in ("v1", "v2-fp64"):
-                g = _where(fam, (fam["source"] == source) & (fam["wire"] == wire))
-                row[f"{source} {wire.upper()}"] = _cell(g)
-        flips = fam[[f"flips_{p}" for p in ("fixed", "cost", "budget")]].to_numpy().sum()
+        row: dict[str, Any] = {"served by": label, "wires": ", ".join(sorted(set(g["wire"])))}
+        for family in FAMILIES:
+            row[family] = _cell(_where(g, g["model"] == family))
+        flips = g[[f"flips_{p}" for p in ("fixed", "cost", "budget")]].fillna(0).to_numpy().sum()
         row["decision flips"] = int(flips)
-        row["rows compared"] = f"{int(fam['rows_ok'].sum()):,}"
+        row["rows compared"] = f"{int(g['rows_ok'].sum()):,}"
         rows.append(row)
     return pd.DataFrame(rows)
 
 
 def difference_detail(cmp: pd.DataFrame) -> pd.DataFrame:
     """Implementation-tier runs where any score differs, with the noise floor beside them."""
-    impl = _where(cmp, (cmp["tier"] == "implementation") & (cmp["rows_differing"] > 0))
+    impl = _faithful_b32(cmp)
+    impl = _where(impl, impl["rows_differing"] > 0)
     rows: list[dict[str, Any]] = []
     for _, r in impl.iterrows():
         floor = (
@@ -160,7 +189,7 @@ def difference_detail(cmp: pd.DataFrame) -> pd.DataFrame:
             {
                 "dataset": r["dataset"],
                 "model": r["model"],
-                "image": r["source"],
+                "served by": f"{r['deployment']} {r['server']} {r['source']}",
                 "wire": str(r["wire"]).upper(),
                 "rows differing": f"{int(r['rows_differing']):,} / {int(r['rows_ok']):,}",
                 "max ULP": _ulp(int(r["max_ulp"])),
@@ -355,6 +384,115 @@ def compat_summary(compat: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def declarations(cmp: pd.DataFrame) -> pd.DataFrame:
+    """What each way of declaring an InferenceService got: which server, and how its answers
+    compare with the model's own predict() and the validated decisions."""
+    isvc = _where(cmp, (cmp["deployment"] == "isvc") & cmp["rows_limit"].isna())
+    labels = {
+        "kserve": "default protocol (v1)",
+        "mlserver": "protocolVersion: v2",
+        "mlserver-mlflow": "modelFormat: mlflow",
+    }
+    rows: list[dict[str, Any]] = []
+    for server, declared in labels.items():
+        for family in FAMILIES:
+            g = _where(isvc, (isvc["server"] == server) & (isvc["model"] == family))
+            if g.empty:
+                continue
+            lab = _where(g, (g["output_kind"] == "label") & (g["wire"] == "v2-fp64"))
+            if server == "kserve":
+                lab = _where(g, (g["output_kind"] == "label") & (g["wire"] == "v1"))
+            sco = _where(g, (g["output_kind"] != "label") & (g["wire"] == "v2-fp64"))
+            n_models = g["dataset"].nunique()
+            failed = _where(g, g["rows_ok"] == 0)["dataset"].nunique()
+            rows.append(
+                {
+                    "declared as": declared,
+                    "model": family,
+                    "served by": str(g["runtime"].iloc[0]),
+                    "datasets served": f"{n_models - failed}/{n_models}",
+                    "labels != own predict()": (
+                        f"{int(lab['label_vs_predict_rows'].fillna(0).sum()):,} / "
+                        f"{int(lab['rows_ok'].sum()):,}"
+                        if not lab.empty
+                        else "-"
+                    ),
+                    "scores bit-identical": (
+                        f"{int(sco['rows_bit_identical'].fillna(0).sum()):,} / "
+                        f"{int(sco['rows_ok'].sum()):,}"
+                        if not sco.empty
+                        else "-"
+                    ),
+                    "decision flips (scores)": int(
+                        sco[["flips_fixed", "flips_cost", "flips_budget"]]
+                        .fillna(0)
+                        .to_numpy()
+                        .sum()
+                    )
+                    if not sco.empty
+                    else "-",
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def batch_sizes(cmp: pd.DataFrame) -> pd.DataFrame:
+    """Batch size 1 against the reference (which scores the whole golden set in one call)."""
+    b1 = _where(
+        cmp,
+        (cmp["tier"] == "implementation")
+        & (cmp["batch_size"] == 1)
+        & (cmp["output_kind"] != "label"),
+    )
+    rows: list[dict[str, Any]] = []
+    for family in FAMILIES:
+        for dataset in DATASETS:
+            g = _where(b1, (b1["model"] == family) & (b1["dataset"] == dataset))
+            if g.empty:
+                continue
+            moved = _where(g, g["beyond_noise_floor"].fillna(False).astype(bool))
+            rows.append(
+                {
+                    "model": family,
+                    "dataset": dataset,
+                    "runs (wires)": len(g),
+                    "rows per run": int(g["rows"].max()),
+                    "runs beyond noise floor": len(moved),
+                    "rows moved (max over wires)": int(moved["rows_differing"].max())
+                    if len(moved)
+                    else 0,
+                    "max ULP": _ulp(int(moved["max_ulp"].max())) if len(moved) else "0",
+                    "flips": int(
+                        g[["flips_fixed", "flips_cost", "flips_budget"]].fillna(0).to_numpy().sum()
+                    ),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def cluster_images(cmp_sidecars: list[dict[str, Any]]) -> pd.DataFrame:
+    """The images the InferenceServices actually ran, from the probe run inside each pod."""
+    seen: dict[str, dict[str, Any]] = {}
+    for sc in cmp_sidecars:
+        pod = (sc.get("isvc") or {}).get("pod") or {}
+        env = pod.get("environment")
+        image = (pod.get("kserve-container") or {}).get("image_id") or ""
+        if not env or image in seen:
+            continue
+        pk = env.get("packages", {})
+        seen[image] = {
+            "runtime": sc.get("runtime"),
+            "image": image.removeprefix("docker.io/")[:70],
+            "os": (env.get("os_release") or {}).get("PRETTY_NAME", "-"),
+            "python": env.get("python"),
+            **{
+                p: pk.get(p, "-")
+                for p in (*PACKAGES, "mlserver", "mlflow", "torch", "transformers")
+            },
+        }
+    return pd.DataFrame(list(seen.values()))
+
+
 # ---------------------------------------------------------------------------- assemble
 
 
@@ -364,55 +502,87 @@ def write(
     agree: pd.DataFrame,
     compat: pd.DataFrame | None,
     out: Path,
+    sidecars: list[dict[str, Any]] | None = None,
 ) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     images = images_frame(ws)
     images.to_csv(out / "images.csv", index=False)
     cmp.to_csv(out / "comparison.csv", index=False)
     agree.to_csv(out / "upstream_vs_rock.csv", index=False)
+    cluster = cluster_images(sidecars or [])
+    if not cluster.empty:
+        cluster.to_csv(out / "cluster_images.csv", index=False)
 
-    impl = cmp[cmp["tier"] == "implementation"]
-    bad, labelled, where = label_fidelity(cmp)
+    # The configuration tables keep week 2's population: containers, the format's KServe
+    # server, the whole golden set, batches of 32.
+    base = _where(
+        cmp,
+        (cmp["deployment"] == "container")
+        & (cmp["server"] == "kserve")
+        & cmp["rows_limit"].isna()
+        & (cmp["batch_size"] == 32),
+    )
+    impl = _faithful_b32(cmp)
+    bad, labelled, where = label_fidelity(base)
     sections = [
         "# Serving paths vs the reference: tables",
         "Generated by `parity compare` from the files next to this one. "
         "Interpretation: the README and [docs/design.md](../../docs/design.md).",
         "## 1. What is inside each image",
+        "Images run as containers (probed with `docker run`):",
         _md(images),
+    ]
+    if not cluster.empty:
+        sections += [
+            "Images the InferenceServices ran on Charmed Kubeflow 1.11 (probed inside the pod):",
+            _md(cluster),
+        ]
+    sections += [
         "## 2. RQ1 headline: implementation tier",
-        f"Faithful requests (scores requested, float64 inputs, missing values as `null`, "
-        f"batches of 32): {len(impl)} served runs, "
+        f"Faithful requests (scores requested, float64 inputs, missing values as `null` or "
+        f"native, the whole golden set in batches of 32): {len(impl)} served runs, "
         f"{int((impl['rows_differing'] == 0).sum())} bit-identical to the reference on every "
-        f"row, {int(impl['divergent'].sum())} divergent. Each cell counts datasets (of six). "
-        f"*Jitter* means scores moved by no more than the forest's own thread jitter, "
-        f"measured over 50 in-process calls, with no decision flipped.",
+        f"row, {int(impl['divergent'].sum())} divergent or failed. Each cell counts runs "
+        f"(dataset x wire). *Jitter* means scores moved by no more than the forest's own thread "
+        f"jitter, measured over 50 in-process calls, with no decision flipped; *failed* means "
+        f"the server answered no row.",
         _md(headline(cmp)),
     ]
     detail = difference_detail(cmp)
     if not detail.empty:
         sections += ["Implementation-tier runs where any score differs:", _md(detail)]
     sections += [
-        "## 3. Upstream image vs Canonical rock, served outputs compared directly",
+        "## 3. Canonical's builds vs the upstream image, served outputs compared directly",
         _md(rock_agreement(agree)),
-        "## 4. Configuration: sklearnserver's default returns `predict()`",
+        "## 4. InferenceServices on Charmed Kubeflow 1.11: what each declaration gets",
+        "No runtime named, as a user declares one. `labels != own predict()` compares served "
+        "classes with the model's own `predict()` in the training environment; scores are "
+        "`predict_proba` (KServe server with `PREDICT_PROBA`, MLServer when asked by name).",
+        _md(declarations(cmp)),
+        "## 5. Batch size 1",
+        "The first 1,000 golden rows (all 200 for credit-g), one row per request, over V1, V2 "
+        "FP64 and gRPC FP64 (upstream image). The reference scores the whole golden set in one "
+        "call; a run beyond the noise floor moved scores, even if no decision flipped.",
+        _md(batch_sizes(cmp)),
+        "## 6. Configuration: sklearnserver's default returns `predict()`",
         f"Served labels equal the reference's own `predict()` on "
         f"{labelled - bad:,} of {labelled:,} rows"
         + (f" (the others: {'; '.join(where)}, the V1 `null` divergence above)" if where else "")
         + ". The gap is semantic: the share of rows whose served label differs from the decision "
         "validated at the cost-optimal threshold (upstream image, V2 FP64, so the transport "
         "plays no part):",
-        _md(semantics(cmp, "cost")),
+        _md(semantics(base, "cost")),
         "At the fixed 0.5 threshold, where `predict()` is supposed to agree, it differs only "
         "where a forest's score is exactly 0.5 (`predict()` breaks the tie towards the "
         "negative class, while the validated rule `score >= t` raises an alert):",
-        _md(semantics(cmp, "fixed")),
-        "## 5. Configuration: a V2 tensor declared FP32 (upstream image)",
-        _md(fp32(cmp)),
+        _md(semantics(base, "fixed")),
+        "## 7. Configuration: a tensor declared FP32 (V2 or gRPC, upstream image)",
+        _md(fp32(base)),
     ]
-    flips = fp32_flips(cmp)
+    flips = fp32_flips(base)
     if not flips.empty:
         sections += ["Runs where FP32 flipped a decision:", _md(flips)]
-    movers = fp32_movers(cmp)
+    movers = fp32_movers(base)
     if not movers.empty:
         sections += [
             "Tree models whose scores FP32 moved (rounding an input sent a row down another "
@@ -420,13 +590,13 @@ def write(
             _md(movers),
         ]
     sections += [
-        "## 6. Configuration: a missing value written as `NaN`",
-        _md(nan_token(cmp)),
+        "## 8. Configuration: a missing value written as `NaN`",
+        _md(nan_token(base)),
     ]
     if compat is not None and not compat.empty:
         compat.to_csv(out / "compatibility.csv", index=False)
         sections += [
-            "## 7. Compatibility: artifacts as MLflow logs them by default",
+            "## 9. Compatibility: artifacts as MLflow logs them by default",
             "Produced by `parity compat`; full details in `compatibility.csv`.",
             _md(compat_summary(compat)),
         ]

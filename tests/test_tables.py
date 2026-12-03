@@ -5,8 +5,11 @@ import pandas as pd
 from parity import tables
 
 
-def _runs(differing: list[int], divergent: list[bool]) -> pd.DataFrame:
-    return pd.DataFrame({"rows_differing": differing, "divergent": divergent})
+def _runs(
+    differing: list[float], divergent: list[bool], ok: list[int] | None = None
+) -> pd.DataFrame:
+    rows_ok = ok if ok is not None else [100] * len(differing)
+    return pd.DataFrame({"rows_differing": differing, "divergent": divergent, "rows_ok": rows_ok})
 
 
 def test_cell_counts_identical_jitter_and_divergent_runs() -> None:
@@ -15,6 +18,8 @@ def test_cell_counts_identical_jitter_and_divergent_runs() -> None:
     cell = tables._cell(_runs([0, 0, 0, 0, 0, 365], [False] * 5 + [True]))
     assert cell == "5 identical + **1 divergent**"
     assert tables._cell(_runs([], [])) == ""
+    failed = _runs([0, float("nan")], [False, True], ok=[100, 0])
+    assert tables._cell(failed) == "1 identical + **1 failed**"
 
 
 def test_ulp_counts_switch_to_scientific_past_a_million() -> None:

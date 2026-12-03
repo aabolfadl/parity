@@ -384,7 +384,8 @@ def compare_cmd(
     agree = compare.images_agree(ws)
     compat_path = ws.root / "compat" / "compatibility.csv"
     compat = pd.read_csv(compat_path) if compat_path.exists() else None
-    path = tables.write(ws, cmp, agree, compat, out)
+    sidecars = [sc for sc, _ in compare.served_runs(ws) if sc.get("isvc")]
+    path = tables.write(ws, cmp, agree, compat, out, sidecars)
 
     table = Table(title="Served runs by tier")
     for col in ("tier", "factor", "runs", "bit-identical", "divergent", "rows refused"):
