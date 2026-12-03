@@ -46,7 +46,7 @@ from numpy.typing import NDArray
 from scipy.stats import kendalltau
 
 from parity import numerics
-from parity.serving.harness import ServingPath
+from parity.serving.paths import ServingPath
 from parity.thresholds import POLICIES, decide
 from parity.workspace import Workspace
 
@@ -72,7 +72,8 @@ def classify(path: ServingPath) -> tuple[str, str | None]:
     factors = [
         name
         for name, applies in (
-            ("predict-default", path.method == "predict"),
+            # a class instead of scores: sklearnserver's predict(), huggingfaceserver's label
+            ("predict-default", path.method in ("predict", "label")),
             ("fp32", path.request.datatype == "FP32"),
             ("nan-token", path.request.missing == "nan"),
         )
@@ -132,11 +133,14 @@ def _base(sidecar: dict[str, Any]) -> dict[str, Any]:
         "dataset": rec["dataset"],
         "model": rec["model"],
         "runtime": sidecar["runtime"],
+        "deployment": path.deployment,
+        "server": path.server,
         "source": path.source,
         "method": path.method,
         "wire": path.request.wire,
         "missing": path.request.missing,
         "batch_size": path.request.batch_size,
+        "rows_limit": path.rows,
         "tier": tier,
         "config_factor": factor,
         "path": sidecar["path"],
@@ -178,8 +182,11 @@ def compare_one(
     ref_dir = ws.reference_dir(rec["dataset"])
     ref = pd.read_parquet(ref_dir / f"{rec['model']}.parquet")
     ref_meta = json.loads((ref_dir / f"{rec['model']}.json").read_text())
-    if not np.array_equal(ref["row_id"].to_numpy(), frame["row_id"].to_numpy()):
-        raise ValueError(f"{sidecar['path']} {rec['dataset']}/{rec['model']}: row ids differ")
+    # A served run may cover only a prefix of the golden set (``parity serve --rows``).
+    idx = pd.Index(ref["row_id"]).get_indexer(frame["row_id"])
+    if (idx < 0).any():
+        raise ValueError(f"{sidecar['path']} {rec['dataset']}/{rec['model']}: unknown row ids")
+    ref = ref.iloc[idx].reset_index(drop=True)
 
     ok = frame["ok"].to_numpy(dtype=bool)
     n_ok = int(ok.sum())
@@ -245,7 +252,8 @@ def run(ws: Workspace) -> pd.DataFrame:
 
 
 def images_agree(ws: Workspace) -> pd.DataFrame:
-    """Upstream image vs rock on the same path: are the served outputs bit-identical?"""
+    """Each Canonical build against the upstream image on an otherwise identical path: are the
+    served outputs bit-identical?"""
     runs: dict[tuple[str, str, str], dict[str, NDArray[np.float64]]] = {}
     for sidecar, parquet in served_runs(ws):
         if parquet is None:
@@ -256,32 +264,42 @@ def images_agree(ws: Workspace) -> pd.DataFrame:
             dtype=np.float64
         )
         outputs[~frame["ok"].to_numpy(dtype=bool)] = np.nan
-        rest = sidecar["path"].split(".", 1)[1]
+        tail = f".r{path.rows}" if path.rows is not None else ""
+        rest = f"{path.deployment}.{path.server}.{path.method}.{path.request.id}{tail}"
         key = (rest, sidecar["record"]["dataset"], sidecar["record"]["model"])
         runs.setdefault(key, {})[path.source] = outputs
     rows: list[dict[str, Any]] = []
     for (rest, dataset, model), by_source in sorted(runs.items()):
-        if {"upstream", "rock"} - set(by_source):
+        if "upstream" not in by_source:
             continue
-        up, rock = by_source["upstream"], by_source["rock"]
-        up_ok, rock_ok = ~np.isnan(up).any(axis=1), ~np.isnan(rock).any(axis=1)
-        both = up_ok & rock_ok
-        if up.shape[1] != rock.shape[1]:
-            same = np.zeros(int(both.sum()), dtype=bool)
-            max_abs = None
-        else:
-            same = (up[both].view(np.uint64) == rock[both].view(np.uint64)).all(axis=1)
-            max_abs = float(np.abs(up[both] - rock[both]).max()) if both.any() else None
-        rows.append(
-            {
-                "path": rest,
-                "dataset": dataset,
-                "model": model,
-                "rows_compared": int(both.sum()),
-                "rows_bit_identical": int(same.sum()),
-                "max_abs_diff": max_abs,
-                "failed_upstream_only": int((~up_ok & rock_ok).sum()),
-                "failed_rock_only": int((up_ok & ~rock_ok).sum()),
-            }
-        )
+        up = by_source["upstream"]
+        for build in ("rock", "rock-stable"):
+            if build not in by_source:
+                continue
+            other = by_source[build]
+            up_ok, other_ok = ~np.isnan(up).any(axis=1), ~np.isnan(other).any(axis=1)
+            both = up_ok & other_ok
+            if up.shape != other.shape:
+                same = np.zeros(int(both.sum()), dtype=bool)
+                max_abs = None
+            else:
+                same = (up[both].view(np.uint64) == other[both].view(np.uint64)).all(axis=1)
+                max_abs = float(np.abs(up[both] - other[both]).max()) if both.any() else None
+            deployment, server, method = rest.split(".")[:3]
+            rows.append(
+                {
+                    "path": rest,
+                    "deployment": deployment,
+                    "server": server,
+                    "method": method,
+                    "build": build,
+                    "dataset": dataset,
+                    "model": model,
+                    "rows_compared": int(both.sum()),
+                    "rows_bit_identical": int(same.sum()),
+                    "max_abs_diff": max_abs,
+                    "failed_upstream_only": int((~up_ok & other_ok).sum()),
+                    "failed_build_only": int((up_ok & ~other_ok).sum()),
+                }
+            )
     return pd.DataFrame(rows)

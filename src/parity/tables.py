@@ -181,27 +181,32 @@ def difference_detail(cmp: pd.DataFrame) -> pd.DataFrame:
 def rock_agreement(agree: pd.DataFrame) -> pd.DataFrame:
     if agree.empty:
         return agree
-    a = agree.copy()
-    a["method"] = a["path"].str.split(".").str[0]
     rows: list[dict[str, Any]] = []
-    for family in FAMILIES:
-        for method in ("predict", "proba", "native"):
-            g = _where(a, (a["model"] == family) & (a["method"] == method))
-            if g.empty:
-                continue
-            rows.append(
-                {
-                    "model": family,
-                    "method": method,
-                    "runs": len(g),
-                    "rows compared": f"{int(g['rows_compared'].sum()):,}",
-                    "rows bit-identical": f"{int(g['rows_bit_identical'].sum()):,}",
-                    "largest difference": _sci(float(g["max_abs_diff"].fillna(0).max())),
-                    "failed on one image only": int(
-                        g["failed_upstream_only"].sum() + g["failed_rock_only"].sum()
-                    ),
-                }
-            )
+    for build in ("rock", "rock-stable"):
+        for family in FAMILIES:
+            for method in ("predict", "proba", "native"):
+                g = _where(
+                    agree,
+                    (agree["build"] == build)
+                    & (agree["model"] == family)
+                    & (agree["method"] == method),
+                )
+                if g.empty:
+                    continue
+                rows.append(
+                    {
+                        "build": build,
+                        "model": family,
+                        "method": method,
+                        "runs": len(g),
+                        "rows compared": f"{int(g['rows_compared'].sum()):,}",
+                        "rows bit-identical": f"{int(g['rows_bit_identical'].sum()):,}",
+                        "largest difference": _sci(float(g["max_abs_diff"].fillna(0).max())),
+                        "failed on one image only": int(
+                            g["failed_upstream_only"].sum() + g["failed_build_only"].sum()
+                        ),
+                    }
+                )
     return pd.DataFrame(rows)
 
 

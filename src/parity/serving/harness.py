@@ -1,11 +1,15 @@
 """The container harness: every golden set, through every container path, recorded per row.
 
-For each model: stage it, then for each image (upstream, rock) and each method the runtime
-offers (sklearnserver: ``predict`` and ``proba``; xgbserver and lgbserver: ``native``), start
-one container and replay the golden set once per request configuration. A serving *path* is
-the combination, and its id names the directory its records go to:
+For each model: stage it, then for each image (upstream, rock, rock-stable) and each method
+the runtime offers (sklearnserver: ``predict`` and ``proba``; xgbserver and lgbserver:
+``native``), start one container and replay the golden set once per request configuration
+(REST to port 8080, gRPC to the server's gRPC port). A serving *path* is the combination
+(paths.ServingPath), and its id names the directory its records go to:
 
-    <source>.<method>.<wire>.<missing>.b<batch>     e.g. upstream.proba.v2-fp32.null.b32
+    container.kserve.upstream.proba.grpc-fp64.native.b32
+
+A build whose image is identical to one already replayed for the same model (lgbserver's two
+rocks) is skipped and logged, not run twice.
 
     served/<path>/<dataset>/<model>.parquet   row_id, ok, status, out_0 .. out_k
     served/<path>/<dataset>/<model>.json      the path, image digest, container command,
@@ -20,7 +24,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +34,7 @@ import requests
 
 from parity import provenance
 from parity.serving import container, replay, staging
+from parity.serving.paths import ServingPath
 from parity.serving.protocol import RequestConfig
 from parity.serving.runtimes import (
     CPU_LIMIT,
@@ -43,25 +48,7 @@ from parity.workspace import ModelRecord, Workspace
 Log = Callable[[str], None]
 
 
-@dataclass(frozen=True)
-class ServingPath:
-    source: ImageSource
-    method: Method
-    request: RequestConfig
-
-    @property
-    def id(self) -> str:
-        return f"{self.source}.{self.method}.{self.request.id}"
-
-    @classmethod
-    def parse(cls, path_id: str) -> ServingPath:
-        m = re.fullmatch(
-            r"(upstream|rock)\.(predict|proba|native)\.([\w-]+)\.(null|nan)\.b(\d+)", path_id
-        )
-        if m is None:
-            raise ValueError(f"not a serving path id: {path_id!r}")
-        source, method, wire, missing, batch = m.groups()
-        return cls(source, method, RequestConfig.parse(wire, missing, int(batch)))  # pyright: ignore[reportArgumentType]
+__all__ = ["ServingPath", "run", "serve_model"]
 
 
 def _now() -> str:
@@ -108,17 +95,27 @@ def serve_model(
     configs: Sequence[RequestConfig],
     pull: bool,
     log: Log,
+    rows: int | None = None,
 ) -> list[dict[str, Any]]:
     rt = runtime(record.runtime)
     staged = staging.stage(record, ws, rt)
     row_ids, X = staging.golden_matrix(record, ws)
+    if rows is not None:  # a prefix of the golden set, for slow sweeps (batch size 1)
+        row_ids, X = row_ids[:rows], X[:rows]
     model_name = f"{record.dataset}-{record.model}"
     host = provenance.environment()
     session = requests.Session()
     results: list[dict[str, Any]] = []
 
+    replayed: dict[str, str] = {}
     for source in sources:
+        if source not in rt.images:
+            continue
         image = rt.images[source]
+        if image in replayed:
+            log(f"  {source}: same image as {replayed[image]}, skipped")
+            continue
+        replayed[image] = source
         container.ensure_image(image, pull)
         info = describe_image(ws, image)
         for method in rt.methods:
@@ -129,6 +126,7 @@ def serve_model(
                 args=rt.args(model_name),
                 env=rt.env(method),
                 model_dir=Path(staged.path),
+                grpc_port_in=rt.grpc_port,
             )
             base = {
                 "record": record.model_dump(mode="json"),
@@ -157,7 +155,7 @@ def serve_model(
                 except container.ServerFailedError as e:
                     ready_s, start_error = None, e
                 for config in configs:
-                    path = ServingPath(source, method, config)
+                    path = ServingPath("container", "kserve", source, method, config, rows)
                     sidecar = {**base, "path": path.id, "request": asdict(config)}
                     sidecar["container"] = {**base["container"], "ready_s": ready_s}
                     sidecar["recorded_at"] = _now()
@@ -167,9 +165,10 @@ def serve_model(
                         results.append(sidecar)
                         log(f"  {path.id}: [red]server failed to start[/]")
                         continue
-                    result = replay.replay(
-                        session, replay.Endpoint(server.base_url, model_name), X, config
+                    endpoint = replay.Endpoint(
+                        server.base_url, model_name, grpc_target=server.grpc_target
                     )
+                    result = replay.replay(session, endpoint, X, config)
                     frame = pd.DataFrame(
                         {"row_id": row_ids, "ok": result.ok, "status": result.status}
                     )
@@ -195,6 +194,7 @@ def run(
     configs: Sequence[RequestConfig],
     pull: bool,
     log: Log,
+    rows: int | None = None,
 ) -> list[dict[str, Any]]:
     ws.init()
     results: list[dict[str, Any]] = []
@@ -202,5 +202,5 @@ def run(
         if record.task != "tabular":
             continue
         log(f"[bold]{record.key}[/] ({record.runtime})")
-        results.extend(serve_model(ws, record, sources, methods, configs, pull, log))
+        results.extend(serve_model(ws, record, sources, methods, configs, pull, log, rows))
     return results

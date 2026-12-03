@@ -78,7 +78,7 @@ def test_v1_null_changes_exactly_the_rows_with_a_missing_categorical(served) -> 
     assert missing_cat.any()  # the toy frame has missing categorical values
     ref = pd.read_parquet(ws.reference_dir(record.dataset) / "lr.parquet")
     served_v1 = pd.read_parquet(
-        ws.served_dir("upstream.proba.v1.null.b32", record.dataset) / "lr.parquet"
+        ws.served_dir("container.kserve.upstream.proba.v1.null.b32", record.dataset) / "lr.parquet"
     )
     moved = served_v1["out_1"].to_numpy() != ref["score"].to_numpy()
     assert (moved == missing_cat).all()

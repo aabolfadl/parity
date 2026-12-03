@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from parity import compare
-from parity.serving.harness import ServingPath
+from parity.serving.paths import ServingPath
 from parity.workspace import Workspace
 
 THRESHOLDS = {"fixed": 0.5, "cost": 0.2, "budget": 0.7, "cost_ratio": 5.0, "alert_rate": 0.3}
@@ -41,6 +41,10 @@ def test_wilson_brackets_the_estimate() -> None:
         ("upstream.native.v2-fp32.null.b32", "configuration", "fp32"),
         ("rock.proba.v2-fp64.nan.b32", "configuration", "nan-token"),
         ("upstream.predict.v2-fp32.nan.b1", "configuration", "predict-default+fp32+nan-token"),
+        ("isvc.mlserver.upstream.proba.grpc-fp64.native.b32", "implementation", None),
+        ("container.kserve.rock-stable.native.grpc-fp32.native.b1", "configuration", "fp32"),
+        ("container.kserve.upstream.label.v1.null.b8", "configuration", "predict-default"),
+        ("container.kserve.upstream.logits.v2-fp64.null.b8", "implementation", None),
     ],
 )
 def test_tiers(path_id: str, tier: str, factor: str | None) -> None:
@@ -186,3 +190,10 @@ def test_failed_start_is_a_divergence(tmp_path: Path) -> None:
     assert row["rows_ok"] == 0
     assert row["error"] == "start"
     assert row["divergent"] is True
+
+
+def test_a_prefix_of_the_golden_set_is_compared_row_by_row(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path, SCORES)
+    served = _served(SCORES).iloc[:3].reset_index(drop=True)
+    row = compare.compare_one(_sidecar("upstream.proba.v1.null.b1", "proba", 8), served, ws)
+    assert (row["rows"], row["rows_ok"], row["rows_bit_identical"]) == (3, 3, 3)
