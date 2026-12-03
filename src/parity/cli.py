@@ -208,14 +208,18 @@ def serve_cmd(
     model: ModelOpt = None,
     image: Annotated[
         list[str] | None,
-        typer.Option(help="upstream (KServe's image) or rock (Canonical's); repeatable."),
+        typer.Option(
+            help="upstream (KServe's image), rock (Canonical's, main) or rock-stable "
+            "(Canonical's, as Charmed Kubeflow 1.11 deploys it); repeatable."
+        ),
     ] = None,
     method: Annotated[
         list[str] | None,
         typer.Option(help="predict or proba (sklearnserver), native (xgb/lgb); default all."),
     ] = None,
     wire: Annotated[
-        list[str] | None, typer.Option(help="v1, v2-fp64 or v2-fp32; repeatable.")
+        list[str] | None,
+        typer.Option(help="v1, v2-fp64, v2-fp32, grpc-fp64 or grpc-fp32; repeatable."),
     ] = None,
     missing: Annotated[
         list[str] | None, typer.Option(help="How NaN is written in JSON: null or nan.")
@@ -223,11 +227,15 @@ def serve_cmd(
     batch_size: Annotated[
         list[int] | None, typer.Option("--batch-size", "-b", help="Rows per request.")
     ] = None,
+    rows: Annotated[
+        int | None,
+        typer.Option(min=1, help="Replay only the first N golden rows (slow sweeps)."),
+    ] = None,
     pull: Annotated[bool, typer.Option(help="Pull images that are not present.")] = True,
 ) -> None:
     """Replay golden sets through KServe model servers running as containers."""
     from parity.serving import container, harness
-    from parity.serving.protocol import RequestConfig
+    from parity.serving.protocol import WIRES, RequestConfig
     from parity.serving.runtimes import IMAGE_SOURCES
 
     if not container.docker_available():
@@ -238,12 +246,16 @@ def serve_cmd(
     if bad := [m for m in method or [] if m not in ("predict", "proba", "native")]:
         raise typer.BadParameter(f"unknown method: {', '.join(bad)}")
     try:
-        configs = [
-            RequestConfig.parse(w, m, b)
-            for w in wire or ["v1", "v2-fp64", "v2-fp32"]
-            for m in missing or ["null"]
-            for b in batch_size or [32]
-        ]
+        # dict.fromkeys keeps order and drops duplicates: gRPC sets missing to 'native' whatever
+        # --missing says, so 'null' and 'nan' give the same gRPC run.
+        configs = list(
+            dict.fromkeys(
+                RequestConfig.parse(w, m, b)
+                for w in wire or list(WIRES)
+                for m in missing or ["null"]
+                for b in batch_size or [32]
+            )
+        )
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
 
@@ -265,6 +277,7 @@ def serve_cmd(
         configs,
         pull,
         console.print,
+        rows,
     )
     failed = [r for r in results if "error" in r or r["replay"]["rows_ok"] < r["replay"]["rows"]]
     console.print(
