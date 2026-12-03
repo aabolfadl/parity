@@ -48,7 +48,7 @@ import requests
 
 from parity import provenance
 from parity.serving import replay, staging
-from parity.serving.cluster import KubectlError, ObjectStore, kubectl, kubectl_json, service_ip
+from parity.serving.cluster import ObjectStore, kubectl, kubectl_json, service_ip
 from parity.serving.paths import ImageSource, Method, Server, ServingPath
 from parity.serving.protocol import RequestConfig
 from parity.serving.runtimes import RUNTIMES
@@ -233,6 +233,7 @@ def _output_kind(method: Method) -> str:
 def serve_variant(
     ws: Workspace,
     record: ModelRecord,
+    staged: staging.StagedModel,
     variant: Variant,
     namespace: str,
     store: ObjectStore,
@@ -244,8 +245,6 @@ def serve_variant(
     log: Log,
     ready_timeout: float = 900,
 ) -> list[dict[str, Any]]:
-    rt = RUNTIMES[record.runtime]
-    staged = staging.stage(record, ws, rt)
     local = Path(staged.path) if variant.layout == "staged" else staging.artifact_dir(record)
     key = (record.key, variant.layout)
     with _lock:
@@ -354,16 +353,19 @@ def run(
     store = ObjectStore.for_profile(namespace)
     gateway_ip = service_ip(*GATEWAY)
     uploads: dict[tuple[str, str], str] = {}
-    jobs = [(r, v) for r in records if r.task == "tabular" for v in variants_for(r, kinds)]
+    tabular = [r for r in records if r.task == "tabular"]
+    # Staging writes files (LightGBM's export): do it once per model, before any thread runs.
+    staged = {r.key: staging.stage(r, ws, RUNTIMES[r.runtime]) for r in tabular}
+    jobs = [(r, v) for r in tabular for v in variants_for(r, kinds)]
     log(f"{len(jobs)} InferenceServices in {namespace}, {workers} at a time; gateway {gateway_ip}")
     results: list[dict[str, Any]] = []
 
     def one(job: tuple[ModelRecord, Variant]) -> list[dict[str, Any]]:
         record, variant = job
         try:
-            return serve_variant(ws, record, variant, namespace, store, uploads, gateway_ip,
-                                 batch_sizes, rows, keep, log)  # fmt: skip
-        except (KubectlError, OSError, ValueError) as e:
+            return serve_variant(ws, record, staged[record.key], variant, namespace, store,
+                                 uploads, gateway_ip, batch_sizes, rows, keep, log)  # fmt: skip
+        except Exception as e:  # one InferenceService failing must not stop the others
             with _lock:
                 log(f"  {record.key} {variant.name}: [red]{type(e).__name__}: {e}[/]")
             return []
