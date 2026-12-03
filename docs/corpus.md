@@ -178,8 +178,13 @@ method in [design.md](design.md).
   default settings MLflow refuses to log the corpus pipeline and the forest at all (skops'
   untrusted types). Charmed Kubeflow's own UATs work around this with
   `serialization_format="cloudpickle"`, as the corpus does.
-- **L2: MLServer is not rebuilt.** Still open (W3).
-- **L3: Pythons.** The `huggingfaceserver-cpu` rock uses Python 3.10. The sklearn, xgb and lgb
+- **L2: MLServer is not rebuilt. Measured (W3).** The charm's `kserve-mlserver` runs upstream
+  `seldonio/mlserver:1.5.0` (scikit-learn 1.4.1, NumPy 1.26, MLflow 2.10, RHEL 9 base), and KServe
+  picks it for any scikit-learn, XGBoost or LightGBM InferenceService declared with
+  `protocolVersion: v2`. Logistic-regression probabilities come back wrong on every row
+  (`sigmoid(2d)`, from scikit-learn 1.5's `multi_class='deprecated'`), HistGradientBoosting can't
+  be loaded. Its MLflow runtime loads MLflow 3.15 artifacts. See the README and design.md §6.
+- **L3: Pythons.** The `huggingfaceserver-cpu` rock uses Python 3.10 and torch 2.10.0 (KServe's lock: 2.9.1). The sklearn, xgb and lgb
   rocks run **Python 3.11.0rc1** (Ubuntu 22.04's `python3.11` package), while the upstream images
   run 3.11.15. The numerical libraries are the same wheels, and outputs are bit-identical
   (apart from a forest's own thread jitter).
