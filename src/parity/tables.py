@@ -404,8 +404,10 @@ def declarations(cmp: pd.DataFrame) -> pd.DataFrame:
             if server == "kserve":
                 lab = _where(g, (g["output_kind"] == "label") & (g["wire"] == "v1"))
             sco = _where(g, (g["output_kind"] != "label") & (g["wire"] == "v2-fp64"))
-            n_models = g["dataset"].nunique()
-            failed = _where(g, g["rows_ok"] == 0)["dataset"].nunique()
+            # Served = the declaration's main wire answered (an FP32 refusal is section 7's).
+            main = _where(g, g["wire"] == ("v1" if server == "kserve" else "v2-fp64"))
+            n_models = main["dataset"].nunique()
+            failed = n_models - _where(main, main["rows_ok"] > 0)["dataset"].nunique()
             rows.append(
                 {
                     "declared as": declared,
