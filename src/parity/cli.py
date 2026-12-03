@@ -286,6 +286,62 @@ def serve_cmd(
     )
 
 
+@app.command("isvc")
+def isvc_cmd(
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    dataset: DatasetOpt = None,
+    model: ModelOpt = None,
+    namespace: Annotated[
+        str, typer.Option("--namespace", "-n", help="A Kubeflow profile namespace.")
+    ] = "ahmed",
+    variant: Annotated[
+        list[str] | None,
+        typer.Option(help="v1 (KServe's server), v2 (what KServe picks for V2), mlflow."),
+    ] = None,
+    batch_size: Annotated[
+        list[int] | None, typer.Option("--batch-size", "-b", help="Rows per request.")
+    ] = None,
+    rows: Annotated[
+        int | None, typer.Option(min=1, help="Replay only the first N golden rows.")
+    ] = None,
+    workers: Annotated[int, typer.Option(min=1, help="InferenceServices at a time.")] = 4,
+    keep: Annotated[
+        bool, typer.Option(help="Leave the InferenceServices running afterwards.")
+    ] = False,
+) -> None:
+    """Serve the corpus as InferenceServices on Charmed Kubeflow and replay the golden sets.
+
+    Run where kubectl reaches the cluster and ClusterIPs are routable (the cluster's node)."""
+    from parity.serving import isvc
+
+    kinds = variant or list(isvc.VARIANTS)
+    if bad := [k for k in kinds if k not in isvc.VARIANTS]:
+        raise typer.BadParameter(f"unknown variant: {', '.join(bad)}")
+    ws = Workspace(workdir)
+    records = [
+        r
+        for r in sorted(ws.read_index().values(), key=lambda r: r.key)
+        if r.task == "tabular"
+        and (not dataset or r.dataset in dataset)
+        and (not model or r.model in model)
+    ]
+    if not records:
+        raise typer.BadParameter("no tabular models match")
+    results = isvc.run(
+        ws,
+        records,
+        namespace,
+        kinds,  # pyright: ignore[reportArgumentType]
+        batch_size or [32],
+        rows,
+        workers,
+        keep,
+        console.print,
+    )
+    failed = [r for r in results if "error" in r or r["replay"]["rows_ok"] < r["replay"]["rows"]]
+    console.print(f"{len(results)} served runs, {len(failed)} with failures.")
+
+
 @app.command("compat")
 def compat_cmd(
     workdir: WorkdirOpt = DEFAULT_WORKDIR,
