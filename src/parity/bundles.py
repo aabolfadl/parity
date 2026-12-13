@@ -65,6 +65,8 @@ def served_report(
         else pd.Series(bundle.labels, index=bundle.row_ids).loc[frame["row_id"]].to_numpy()
     )
     outputs = frame[sorted((c for c in frame.columns if c.startswith("out_")), key=_index)]
+    # What the deployment was asked for: probabilities have one column per class.
+    expected = 2 if sidecar.get("output_kind") == "proba" else bundle.expected_outputs
     errors = (sidecar.get("replay") or {}).get("first_error") or {}
     first_error = next(iter(errors.values()), None)
     report = gate.evaluate(
@@ -74,7 +76,7 @@ def served_report(
         thresholds or bundle.thresholds,
         status=frame["status"].to_numpy(),
         positive_index=bundle.positive_index,
-        expected_outputs=bundle.expected_outputs,
+        expected_outputs=expected,
         labels=labels,
         cost_ratio=bundle.cost_ratio,
         tolerance=tolerance or gate.Tolerance(),

@@ -60,3 +60,13 @@ def test_a_tolerance_lets_a_known_flip_through() -> None:
     sidecar = {"path": "p"}
     assert not served_report(bundle, sidecar, frame).passed
     assert served_report(bundle, sidecar, frame, gate.Tolerance(max_flips=1)).passed
+
+
+def test_schema_expects_what_the_deployment_was_asked_for() -> None:
+    bundle = _bundle([0.1, 0.3, 0.6, 0.9])
+    bundle.expected_outputs = 1  # an XGBoost model: xgbserver returns one score per row...
+    frame = _served([10, 11, 12, 13], [0.1, 0.3, 0.6, 0.9], [True] * 4)
+    proba = {"path": "isvc.mlserver.upstream.proba", "output_kind": "proba"}
+    assert served_report(bundle, proba, frame).checks["schema"]  # ...MLServer, asked, two
+    native = {"path": "container.kserve.upstream.native", "output_kind": "score"}
+    assert not served_report(bundle, native, frame).checks["schema"]
