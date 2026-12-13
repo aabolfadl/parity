@@ -1896,23 +1896,26 @@ name = "serving-parity"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [
-    { name = "grpcio" },
-    { name = "lightgbm" },
-    { name = "mlflow" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "requests" },
     { name = "rich" },
-    { name = "scikit-learn" },
     { name = "typer" },
-    { name = "xgboost" },
 ]
 
 [package.optional-dependencies]
 cluster = [
     { name = "boto3" },
+]
+research = [
+    { name = "grpcio" },
+    { name = "lightgbm" },
+    { name = "mlflow" },
+    { name = "scikit-learn" },
+    { name = "xgboost" },
 ]
 text = [
     { name = "huggingface-hub" },
@@ -1927,28 +1930,30 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "serving-parity", extra = ["research"] },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "boto3", marker = "extra == 'cluster'", specifier = ">=1.35" },
-    { name = "grpcio", specifier = ">=1.70" },
+    { name = "grpcio", marker = "extra == 'research'", specifier = ">=1.70" },
     { name = "huggingface-hub", marker = "extra == 'text'", specifier = ">=0.26" },
-    { name = "lightgbm", specifier = ">=4.6" },
-    { name = "mlflow", specifier = ">=3.15,<4" },
+    { name = "lightgbm", marker = "extra == 'research'", specifier = ">=4.6" },
+    { name = "mlflow", marker = "extra == 'research'", specifier = ">=3.15,<4" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "pyarrow", specifier = ">=15" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "requests", specifier = ">=2.31" },
     { name = "rich", specifier = ">=13" },
-    { name = "scikit-learn", specifier = ">=1.5" },
+    { name = "scikit-learn", marker = "extra == 'research'", specifier = ">=1.5" },
     { name = "torch", marker = "extra == 'text'", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cpu" },
     { name = "transformers", marker = "extra == 'text'", specifier = ">=4.57" },
     { name = "typer", specifier = ">=0.12" },
-    { name = "xgboost", specifier = ">=2.1" },
+    { name = "xgboost", marker = "extra == 'research'", specifier = ">=2.1" },
 ]
-provides-extras = ["text", "cluster"]
+provides-extras = ["research", "text", "cluster"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1956,6 +1961,7 @@ dev = [
     { name = "pyright", specifier = ">=1.1.400" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "ruff", specifier = ">=0.8" },
+    { name = "serving-parity", extras = ["research"] },
 ]
 
 [[package]]

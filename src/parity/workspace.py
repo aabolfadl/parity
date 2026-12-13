@@ -19,8 +19,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-import mlflow
-from mlflow.tracking import MlflowClient
 from pydantic import BaseModel
 
 from parity.thresholds import Thresholds
@@ -85,12 +83,16 @@ class Workspace:
         return self.root / "corpus" / "index.json"
 
     def init(self) -> None:
+        import mlflow  # the research extra; the gate needs no MLflow
+
         for p in (self.cache, self.root / "corpus", self.root / "reference", self.artifact_root):
             p.mkdir(parents=True, exist_ok=True)
         mlflow.set_tracking_uri(self.tracking_uri)
 
     def experiment(self, dataset: str) -> str:
         """The MLflow experiment of one dataset, created with an artifact root in the workdir."""
+        from mlflow.tracking import MlflowClient
+
         name = f"parity/{dataset}"
         client = MlflowClient(self.tracking_uri)
         exp = client.get_experiment_by_name(name)

@@ -16,22 +16,29 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Software Development :: Testing",
 ]
+# The gate: enough to replay a bundle through an endpoint and judge the decisions
+# (`parity gate check`, `parity.gate`), light enough for a pipeline step to pip-install.
 dependencies = [
-  "grpcio>=1.70",
-  "lightgbm>=4.6",
-  "mlflow>=3.15,<4",
   "numpy>=2.0",
   "pandas>=2.2",
   "pyarrow>=15",
   "pydantic>=2.7",
   "pyyaml>=6.0",
+  "requests>=2.31",
   "rich>=13",
-  "scikit-learn>=1.5",
   "typer>=0.12",
-  "xgboost>=2.1",
 ]
 
 [project.optional-dependencies]
+# The study: building the corpus, the reference, serving it, gRPC, triage, RQ3 and RQ4.
+# `uv sync` installs it with the dev group.
+research = [
+  "grpcio>=1.70",
+  "lightgbm>=4.6",
+  "mlflow>=3.15,<4",
+  "scikit-learn>=1.5",
+  "xgboost>=2.1",
+]
 # The two transformer classifiers. CPU-only torch comes from the PyTorch CPU index (see below).
 text = ["huggingface-hub>=0.26", "torch>=2.9", "transformers>=4.57"]
 # The InferenceService path, run where kubectl reaches a Charmed Kubeflow cluster: uploads
@@ -46,6 +53,7 @@ Repository = "https://github.com/aabolfadl/parity"
 
 [dependency-groups]
 dev = [
+    "serving-parity[research]",
     "grpcio-tools>=1.86.0",
     "pyright>=1.1.400",
     "pytest>=8.3",
