@@ -1,19 +1,27 @@
 [project]
 name = "serving-parity"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Decision-level differential testing of model serving: does the model you serve make the same decisions as the model you validated?"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Ahmed Abolfadl" }]
-requires-python = ">=3.11,<3.13"
-keywords = ["mlops", "kserve", "kubeflow", "mlflow", "model-serving", "differential-testing"]
+requires-python = ">=3.11"
+keywords = [
+  "mlops", "kserve", "kubeflow", "mlflow", "model-serving", "differential-testing",
+  "kubeflow-pipelines", "fidelity",
+]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Quality Assurance",
   "Topic :: Software Development :: Testing",
 ]
 # The gate: enough to replay a bundle through an endpoint and judge the decisions
@@ -52,7 +60,10 @@ cluster = ["boto3>=1.35"]
 parity = "parity.cli:app"
 
 [project.urls]
-Repository = "https://github.com/aabolfadl/parity"
+Homepage = "https://github.com/aabolfadl/parity"
+Documentation = "https://github.com/aabolfadl/parity/blob/main/docs/guide.md"
+Issues = "https://github.com/aabolfadl/parity/issues"
+Changelog = "https://github.com/aabolfadl/parity/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
@@ -67,8 +78,14 @@ dev = [
 requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/parity/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/parity"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/parity", "/tests", "/README.md", "/CHANGELOG.md", "/LICENSE", "/pyproject.toml"]
 
 # ---------------------------------------------------------------------------
 # The reference environment.
