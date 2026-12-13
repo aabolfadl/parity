@@ -577,15 +577,126 @@ def faults_cmd(
     console.print(f"Tables: [cyan]{path}[/]")
 
 
+def _thresholds(values: list[str] | None) -> dict[str, float]:
+    """``NAME=VALUE`` or a bare ``VALUE`` (named t1, t2, ...); 0.5 when none is given."""
+    if not values:
+        return {"fixed": 0.5}
+    out: dict[str, float] = {}
+    for i, v in enumerate(values, 1):
+        name, _, number = v.rpartition("=")
+        try:
+            out[name or f"t{i}"] = float(number)
+        except ValueError:
+            raise typer.BadParameter(f"{v!r}: expected NAME=VALUE, e.g. cost=0.21") from None
+    return out
+
+
+def _read_table(path: Path) -> Any:
+    import pandas as pd
+
+    if path.suffix.lower() == ".csv":
+        return pd.read_csv(path)
+    if path.suffix.lower() in {".parquet", ".pq"}:
+        return pd.read_parquet(path)
+    raise typer.BadParameter(f"{path}: expected a .parquet or .csv file")
+
+
 @gate_app.command("bundle")
 def gate_bundle_cmd(
+    golden: Annotated[
+        Path, typer.Argument(help="Golden rows: a .parquet or .csv of numeric features.")
+    ],
+    out: Annotated[Path, typer.Option("--out", "-o", help="The bundle directory to write.")],
+    model: Annotated[
+        str | None,
+        typer.Option(help="An MLflow model URI: score the rows with it, in process."),
+    ] = None,
+    scores: Annotated[
+        str | None,
+        typer.Option(help="Or: the column that already holds the validated scores."),
+    ] = None,
+    threshold: Annotated[
+        list[str] | None,
+        typer.Option(help="An operating point, NAME=VALUE (repeatable). Default: 0.5."),
+    ] = None,
+    label: Annotated[
+        str | None, typer.Option(help="A 0/1 label column: adds alerts and cost to reports.")
+    ] = None,
+    row_id: Annotated[str | None, typer.Option("--id", help="A row-id column.")] = None,
+    feature: Annotated[
+        list[str] | None,
+        typer.Option(help="The feature columns, in the model's order (default: all others)."),
+    ] = None,
+    cost_ratio: Annotated[
+        float | None, typer.Option(help="Cost of a missed positive in false alarms (FP + r*FN).")
+    ] = None,
+    positive_index: Annotated[
+        int, typer.Option(help="The positive class's column in predict_proba.")
+    ] = 1,
+    outputs: Annotated[
+        int | None, typer.Option(help="Outputs per row a faithful answer has (for the schema).")
+    ] = None,
+    wire: Annotated[str, typer.Option(help="v2-fp64 (default) or v1.")] = "v2-fp64",
+) -> None:
+    """Write the bundle a gate needs: your golden rows, the scores your validated model gave
+    them, and the thresholds you act on. Run it where the model was validated."""
+    from parity import gate
+
+    if (model is None) == (scores is None):
+        raise typer.BadParameter("pass exactly one of --model and --scores")
+    table = _read_table(golden)
+    reserved = {c for c in (label, row_id, scores) if c}
+    names = list(feature) if feature else [str(c) for c in table.columns if c not in reserved]
+    n_outputs = outputs
+    if model is not None:
+        from parity import model_scores
+
+        try:
+            values = model_scores.predict(model_scores.load(model), table[names].astype("float64"))
+        except (RuntimeError, ValueError) as e:
+            console.print(f"[red]{e}[/]")
+            raise typer.Exit(2) from None
+        n_outputs = outputs or (values.shape[1] if values.ndim == 2 else 1)
+        validated = gate.positive_scores(values, positive_index)
+    else:
+        assert scores is not None
+        if scores not in table.columns:
+            raise typer.BadParameter(f"no column {scores!r} in {golden}")
+        validated = table[scores].to_numpy(dtype="float64")
+    try:
+        bundle = gate.bundle_from_table(
+            table,
+            validated,
+            _thresholds(threshold),
+            features=names,
+            label=label,
+            row_id=row_id,
+            positive_index=positive_index,
+            expected_outputs=n_outputs,
+            cost_ratio=cost_ratio,
+            wire=wire,
+            meta={"source": str(golden), "model": model or f"scores column {scores!r}"},
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(2) from None
+    path = gate.write_bundle(bundle, out)
+    points = ", ".join(f"{k} {v:g}" for k, v in bundle.thresholds.items())
+    console.print(
+        f"Bundle: [cyan]{path}[/] ({len(bundle.row_ids):,} rows, "
+        f"{len(bundle.feature_names)} features; thresholds: {points})"
+    )
+
+
+@gate_app.command("corpus-bundle")
+def gate_corpus_bundle_cmd(
     dataset: Annotated[str, typer.Option("--dataset", "-d", help="The dataset.")],
     model: Annotated[str, typer.Option("--model", "-m", help="The model.")],
     out: Annotated[Path, typer.Option("--out", "-o", help="The bundle directory to write.")],
     workdir: WorkdirOpt = DEFAULT_WORKDIR,
 ) -> None:
-    """Write the bundle a gate needs for a corpus model: its golden set, the validated scores
-    and the frozen thresholds. (A team's own validation step calls parity.gate.log_bundle.)"""
+    """Write the bundle for one of the study's corpus models: its golden set, the validated
+    scores and the frozen thresholds."""
     from parity import bundles, gate
 
     ws = Workspace(workdir)

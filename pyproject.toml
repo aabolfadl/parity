@@ -30,6 +30,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# `parity gate bundle --model`: score the golden rows with an MLflow model, in process. Install it
+# where the model was validated, next to the model's own libraries.
+mlflow = ["mlflow>=2.10"]
 # The study: building the corpus, the reference, serving it, gRPC, triage, RQ3 and RQ4.
 # `uv sync` installs it with the dev group.
 research = [
