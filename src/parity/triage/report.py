@@ -254,7 +254,9 @@ def write(ws: Workspace, out: Path) -> Path:
         parts += [_md(pd.DataFrame(ctl.loc[caused, ["path", "dataset", "model", "case"]])), ""]
     parts += ["## 3. One walk per case", ""]
     for name, g in div.groupby("case", sort=False):
-        first = pd.DataFrame(g).sort_values(by=["deployment", "source", "dataset"]).iloc[0]
+        # A REST run when the case has one: `parity repro` can then reproduce the example.
+        g = pd.DataFrame(g).assign(grpc=g["wire"].str.startswith("grpc"))
+        first = g.sort_values(by=["grpc", "deployment", "source", "dataset"]).iloc[0]
         r = recs[(first["path"], first["dataset"], first["model"])]
         checks = r.get("checks", {})
         alone = []
@@ -273,6 +275,12 @@ def write(ws: Workspace, out: Path) -> Path:
             _walk(r),
             "",
         ]
+        if r.get("server") == "kserve" and r.get("wire") in ("v1", "v2-fp64", "v2-fp32"):
+            parts += [
+                "One row, one request: "
+                f"`parity repro -p {r['path']} -d {r['dataset']} -m {r['model']} --check`.",
+                "",
+            ]
     parts += ["## 4. Where triage ran", ""]
     where = pd.DataFrame(df.groupby(["executor", "cpu_image"], dropna=False).size())
     where = where.rename(columns={0: "runs"}).reset_index()
