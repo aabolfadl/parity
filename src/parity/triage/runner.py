@@ -342,38 +342,53 @@ def _decode_one(server, protocol, body, model_name, columns):
 
 
 def op_decode(state, op):
+    """One array per request body, as the server sees them: a batch holding None decodes to an
+    object array while its neighbours stay float64, and joining them would hide that. A body
+    the server refuses becomes that many failed rows (``op["rows"]``), as it does when served:
+    only when every body is refused does the op fail."""
     import numpy as np
 
-    parts = []
-    for name in op["bodies"]:
-        parts.append(
-            _decode_one(
+    names, parts, failed, errors = [], [], [], []
+    rows = op.get("rows") or [None] * len(op["bodies"])
+    for i, body in enumerate(op["bodies"]):
+        name = f"{op['id']}/{i}"
+        names.append(name)
+        try:
+            part = _decode_one(
                 op["server"],
                 op["protocol"],
-                state["blobs"][name],
+                state["blobs"][body],
                 op.get("model_name", "m"),
                 op.get("columns"),
             )
-        )
-    # One array per request body, as the server sees them: a batch holding None decodes to an
-    # object array while its neighbours stay float64, and joining them would hide that.
-    parts = [p.to_numpy() if hasattr(p, "iloc") else np.asarray(p) for p in parts]
-    names = []
-    for i, part in enumerate(parts):
-        name = f"{op['id']}/{i}"
+        except Exception as e:
+            if rows[i] is None:
+                raise
+            failed.append(i)
+            errors.append(e)
+            state["failed_rows"][name] = rows[i]
+            continue
+        part = part.to_numpy() if hasattr(part, "iloc") else np.asarray(part)
         state["arrays"][name] = part
-        names.append(name)
+        parts.append(part)
+        if op.get("return_parts"):
+            state["outputs"].append(name)
+    if not parts and errors:
+        raise errors[0]
     state["parts"][op["id"]] = names
-    if op.get("return_parts"):
-        state["outputs"].extend(names)
     dtypes = sorted({str(p.dtype) for p in parts})
     kinds = sorted({type(v).__name__ for p in parts if p.dtype == object for v in p.ravel()})
-    return {
+    out = {
         "dtypes": dtypes,
         "rows": int(sum(len(p) for p in parts)),
         "object_kinds": kinds,
-        "parts": len(parts),
+        "parts": len(names),
+        "failed": failed,
+        "rows_failed": int(sum(rows[i] for i in failed)),
     }
+    if errors:
+        out["error"] = _clip(f"{type(errors[0]).__name__}: {errors[0]}")
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -414,23 +429,40 @@ def _call(entry, X, method):
 
 
 def _inputs(state, op):
-    """The arrays a score reads: one array, a list of them, or the parts of a decode."""
+    """The arrays a score reads: one array, a list of them, or the parts of a decode. A part
+    the server refused is an int: its row count."""
     spec = op["input"]
     if isinstance(spec, str) and spec in state["parts"]:
         spec = state["parts"][spec]
     names = [spec] if isinstance(spec, str) else list(spec)
-    return [_array(state, name) for name in names]
+    failed = {**state["failed_rows"], **op.get("failed_rows", {})}
+    return [failed[name] if name in failed else _array(state, name) for name in names]
+
+
+def _join(parts):
+    """Concatenate per-body results, with NaN rows for the bodies that failed (ints)."""
+    import numpy as np
+
+    done = [np.asarray(p) for p in parts if not isinstance(p, int)]
+    if not done:
+        return np.empty(0)
+    tail = done[0].shape[1:]
+    out = []
+    for p in parts:
+        out.append(np.full((p, *tail), np.nan) if isinstance(p, int) else np.asarray(p))
+    return np.concatenate(out, axis=0)
 
 
 def op_score(state, op):
-    import numpy as np
-
     entry = state["models"][op["model"]]
     parts = []
     for X in _inputs(state, op):
+        if isinstance(X, int):
+            parts.append(X)
+            continue
         batch = op.get("batch") or len(X)
         parts.extend(_call(entry, X[i : i + batch], op["method"]) for i in range(0, len(X), batch))
-    out = np.concatenate(parts) if parts else np.empty(0)
+    out = _join(parts)
     state["arrays"][op["id"]] = out
     state["outputs"].append(op["id"])
     return {"dtype": str(out.dtype), "shape": list(out.shape)}
@@ -460,28 +492,43 @@ def _mlserver_result(response, output):
 def op_serve(state, op):
     import asyncio
 
-    import numpy as np
-
     entry = state["models"][op["model"]]
     model, kind = entry["model"], entry["kind"]
     if op.get("env"):
         os.environ.update(op["env"])
-    parts = []
-    for name in op["bodies"]:
+    if not kind.startswith(("kserve-", "mlserver-")):
+        raise ValueError(f"serve needs a runtime model class, not {kind}")
+    parts, errors = [], []
+    rows = op.get("rows") or [None] * len(op["bodies"])
+    for i, name in enumerate(op["bodies"]):
         body = state["blobs"][name]
-        if kind.startswith("kserve-"):
-            payload = _kserve_payload(op["protocol"], body, op.get("model_name", "m"))
-            parts.append(_kserve_result(model.predict(payload)))
-        elif kind.startswith("mlserver-"):
-            request = _mlserver_request(op["protocol"], body, op.get("model_name", "m"))
-            response = asyncio.run(model.predict(request))
-            parts.append(_mlserver_result(response, op.get("output")))
-        else:
-            raise ValueError(f"serve needs a runtime model class, not {kind}")
-    out = np.concatenate(parts, axis=0) if parts else np.empty(0)
+        try:
+            if kind.startswith("kserve-"):
+                payload = _kserve_payload(op["protocol"], body, op.get("model_name", "m"))
+                parts.append(_kserve_result(model.predict(payload)))
+            else:
+                request = _mlserver_request(op["protocol"], body, op.get("model_name", "m"))
+                response = asyncio.run(model.predict(request))
+                parts.append(_mlserver_result(response, op.get("output")))
+        except Exception as e:
+            if rows[i] is None:
+                raise
+            errors.append(e)
+            parts.append(rows[i])  # the body's rows fail, as they did when served
+    if errors and all(isinstance(p, int) for p in parts):
+        raise errors[0]
+    out = _join(parts)
     state["arrays"][op["id"]] = out
     state["outputs"].append(op["id"])
-    return {"dtype": str(out.dtype), "shape": list(out.shape)}
+    result = {"dtype": str(out.dtype), "shape": list(out.shape)}
+    if errors:
+        failed = [i for i, p in enumerate(parts) if isinstance(p, int)]
+        result.update(
+            failed=failed,
+            rows_failed=int(sum(parts[i] for i in failed)),
+            error=_clip(f"{type(errors[0]).__name__}: {errors[0]}"),
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------------------------
@@ -611,6 +658,7 @@ def run(header, blobs):
         "models": {},
         "dirs": {},
         "outputs": [],
+        "failed_rows": {},
         "tmp": tempfile.mkdtemp(prefix="parity-triage-"),
     }
     results = {}

@@ -60,6 +60,10 @@ def case(r: dict[str, Any]) -> str:
             if (r.get("decoded") or {}).get("ok"):
                 return f"transport: the model refuses what the server decoded ({why})"
             return f"transport: the server refuses the body ({why})"
+        decoded = r.get("decoded") or {}
+        if decoded.get("rows_failed"):
+            why = _what(decoded.get("error"))
+            return f"transport: the server refuses some of the bodies ({why})"
         if r.get("wire", "").endswith("fp32"):
             return "transport: an FP32 tensor rounds every feature"
         kinds = (r.get("decoded") or {}).get("object_kinds") or []

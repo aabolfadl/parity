@@ -293,6 +293,8 @@ def run_walk(
     img = Request()
     img.add_model_dir(plan.model_dir, plan.files)
     names = [img.add_bytes(f"body/{i}", b) for i, b in enumerate(bodies)]
+    # Each body's row count: a body the server refuses fails that many rows, as it did when served.
+    rows = [len(X[i : i + batch]) for i in range(0, len(X), batch)]
     img.add_array("X", X)
     img.op("env", id="env")
     img.op(
@@ -301,6 +303,7 @@ def run_walk(
         server=plan.server_kind,
         protocol=path.request.protocol,
         bodies=names,
+        rows=rows,
         model_name=model_name,
         return_parts=True,
     )
@@ -316,6 +319,7 @@ def run_walk(
             model="srv",
             protocol=path.request.protocol,
             bodies=names,
+            rows=rows,
             model_name=model_name,
             env=plan.serve_env,
             output=plan.serve_output,
@@ -354,14 +358,17 @@ def run_walk(
     hst.op("score", id="format", model="plain_ref", input="X", method=plan.method)
     hst.op("score", id="batch", model="plain_ref", input="X", method=plan.method, batch=batch)
     hst.op("score", id="threads", model="plain", input="X", method=plan.method, batch=batch)
-    parts = sorted(
-        (k for k in in_image.arrays if k.startswith("decoded/")), key=lambda k: int(k.split("/")[1])
-    )
+    decoded = in_image.results.get("decoded") or {}
+    parts = [f"decoded/{i}" for i in range(len(bodies))] if decoded.get("ok") else []
+    refused = {f"decoded/{i}": rows[i] for i in decoded.get("failed", [])}
     for k in parts:
-        hst.add_array(k, in_image.arrays[k])
+        if k not in refused:
+            hst.add_array(k, in_image.arrays[k])
     if parts:
-        hst.op("score", id="transport", model="plain", input=parts, method=plan.method)
-        hst.op("score", id="transport alone", model="plain_ref", input=parts, method=plan.method)
+        for sid, model in (("transport", "plain"), ("transport alone", "plain_ref")):
+            hst.op(
+                "score", id=sid, model=model, input=parts, failed_rows=refused, method=plan.method
+            )
     in_host = host.run(hst)
 
     def step(name: str, result: RunnerResult, convert: bool = False) -> Step:
@@ -458,7 +465,11 @@ def _attribute(
             break
         values = s.values
         ok = ~np.isnan(values)
-        cmp = _compare(values[ok], prev[ok], dtype)
+        prev_ok = ~np.isnan(prev)
+        both = ok & prev_ok
+        cmp = _compare(values[both], prev[both], dtype)
+        # Rows that start or stop failing at this step (a body the server refuses).
+        failed_changed = int((ok != prev_ok).sum())
         flips = _flips(values[ok], reference[ok], thresholds, label)
         # A forest's thread scheduling moves a few rows by a few ULP at every multi-threaded
         # step from ``threads`` on. The floor bounds one jittered result's distance from the
@@ -477,10 +488,11 @@ def _attribute(
             "flips": flips,
             "noise": bool(noise),
             "rows_failed": int((~ok).sum()),
+            "rows_failed_changed": failed_changed,
         }
         if int((~ok).sum()):
             failed_at = failed_at or s.name
-        if cmp["rows_changed"] and not noise:
+        if (cmp["rows_changed"] and not noise) or failed_changed:
             contributors.append(s.name)
         prev, prev_flips = values, flips
     for c in checks:
@@ -528,6 +540,7 @@ def _attribute(
         or (
             "rows_changed" in deployment
             and (deployment["rows_changed"] == 0 or deployment.get("noise", False))
+            and deployment.get("rows_failed_changed", 0) == 0
             and "error" not in server
         ),
         noise_floor_ulp=floor,

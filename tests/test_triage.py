@@ -121,6 +121,37 @@ def test_a_step_that_fails_is_the_cause() -> None:
     ]
 
 
+def test_a_refused_body_scores_as_failed_rows(model_dir: Path) -> None:
+    X = np.random.default_rng(2).normal(size=(5, 3))
+    req = executors.Request()
+    req.add_model_dir(model_dir, ["model.pkl"])
+    req.add_array("p/0", X[:2])
+    req.add_array("p/2", X[4:])
+    req.op("load", id="m", loader="pickle", file="model.pkl")
+    names = ["p/0", "p/1", "p/2"]  # p/1, two rows, was refused
+    req.op("score", id="s", model="m", input=names, failed_rows={"p/1": 2}, method="proba")
+    res = executors.HostExecutor().run(req)
+    expected = joblib.load(model_dir / "model.pkl").predict_proba(X)[:, 1]
+    got = res.arrays["s"]
+    assert np.isnan(got[2:4]).all()
+    assert np.array_equal(got[[0, 1, 4]], expected[[0, 1, 4]])
+
+
+def test_a_partly_refused_run_is_explained_when_the_same_rows_failed() -> None:
+    ref = np.array([0.2, 0.8, 0.4, 0.6])
+    refused = np.array([0.2, 0.8, np.nan, np.nan])  # the second body held a NaN token
+    values = dict.fromkeys(STEPS[:4], ref) | dict.fromkeys(STEPS[4:], refused)
+    out = _attribute(_steps(values), [], ref, THRESHOLDS, False, "float64", 0, {})
+    assert out["cause"] == "transport"
+    assert out["contributors"] == ["transport"]
+    assert out["steps"]["transport"]["rows_failed_changed"] == 2
+    assert out["explained_in_process"]
+
+    values["deployment"] = np.array([0.2, np.nan, 0.4, np.nan])  # served failed other rows
+    out = _attribute(_steps(values), [], ref, THRESHOLDS, False, "float64", 0, {})
+    assert not out["explained_in_process"]
+
+
 def test_label_paths_compare_labels() -> None:
     ref = np.array([0.0, 1.0, 1.0])
     values = dict.fromkeys(STEPS[:-1], ref) | {"deployment": np.array([0.0, 0.0, 1.0])}
@@ -153,3 +184,25 @@ def test_kserve_decodes_a_v1_null_into_an_object_array(model_dir: Path) -> None:
     assert res.results["decoded"]["dtypes"] == ["object"]
     assert res.results["decoded"]["object_kinds"] == ["NoneType", "float"]
     assert res.arrays["served"].shape == (2, 2)
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(not _image_present(), reason=f"needs docker and {IMAGE} pulled")
+def test_kserve_refuses_only_the_v1_body_holding_a_nan_token(model_dir: Path) -> None:
+    X = np.array([[0.5, 0.1, 1.0], [0.1, np.nan, 0.3], [0.2, 0.2, 0.2]])
+    nan = protocol.RequestConfig.parse("v1", missing="nan", batch_size=1)
+    req = executors.Request()
+    req.add_model_dir(model_dir, ["model.pkl"])
+    names = [req.add_bytes(f"body/{i}", b) for i, b in enumerate(request_bodies(X, nan, "m", ()))]
+    req.op("decode", id="decoded", server="kserve", protocol="v1", bodies=names, rows=[1, 1, 1])
+    req.op("load", id="plain", loader="pickle", file="model.pkl")
+    req.op("score", id="env", model="plain", input="decoded", method="proba")
+    req.op("load", id="srv", loader="kserve-sklearn", model_name="m")
+    req.op("serve", id="served", model="srv", protocol="v1", bodies=names, rows=[1, 1, 1],
+           env={"PREDICT_PROBA": "true"})  # fmt: skip
+    res = executors.DockerExecutor(IMAGE).run(req)
+    assert res.results["decoded"]["failed"] == [1]
+    assert "Unrecognized request format" in res.results["decoded"]["error"]
+    assert np.isnan(res.arrays["env"]).tolist() == [False, True, False]
+    assert res.results["served"]["failed"] == [1]
+    assert res.arrays["served"].shape == (3, 2)
