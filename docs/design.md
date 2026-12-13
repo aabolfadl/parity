@@ -14,7 +14,7 @@ results tables and in the paper has one meaning. What the corpus contains and wh
 Contents: [questions](#1-research-questions) · [definitions](#2-definitions) ·
 [corpus](#3-corpus) · [paths](#4-paths-and-factors) · [comparator](#5-the-comparator) ·
 [root causes](#6-root-causes-rq2) · [consequence](#7-consequence-rq3) · [gate](#8-the-gate-rq4) ·
-[provenance](#9-provenance) · [threats](#10-threats-to-validity) · [status](#11-status)
+[provenance](#9-provenance) · [threats](#10-threats-to-validity)
 
 ## 1. Research questions
 
@@ -114,12 +114,12 @@ A *serving path* is everything between the artifact and the returned number. Its
 `isvc.mlserver.upstream.proba.v2-fp64.null.b32`. A trailing `.rN` marks a replay of only the first
 N golden rows (the batch-size-1 sweep).
 
-| Path | What it adds | Status |
-|---|---|---|
-| **Container** ([`harness.py`](../src/parity/serving/harness.py)) | the model-server image, its libraries, the server's decoding, the protocol | W2; gRPC and batch sizes W3 |
-| **InferenceService on Charmed Kubeflow 1.11** ([`isvc.py`](../src/parity/serving/isvc.py)) | how a user declares the model (which decides the runtime), the storage initializer, Knative, Istio's local gateway | **W3** |
-| **MLServer 1.5.0** (`kserve-mlserver`, upstream `seldonio/mlserver:1.5.0`) | what KServe picks for `protocolVersion: v2` and for `modelFormat: mlflow` on CKF 1.11 | **W3**, via InferenceServices |
-| **huggingfaceserver** (CPU rock) | tokenisers, padding, batching, output rounding for the text models | **W3**, via InferenceServices |
+| Path | What it adds |
+|---|---|
+| **Container** ([`harness.py`](../src/parity/serving/harness.py)) | the model-server image, its libraries, the server's decoding, the protocol (REST and gRPC), batch size |
+| **InferenceService on Charmed Kubeflow 1.11** ([`isvc.py`](../src/parity/serving/isvc.py)) | how a user declares the model (which decides the runtime), the storage initializer, Knative, Istio's local gateway |
+| **MLServer 1.5.0** (`kserve-mlserver`, upstream `seldonio/mlserver:1.5.0`) | what KServe picks for `protocolVersion: v2` and for `modelFormat: mlflow` on CKF 1.11 (measured through InferenceServices) |
+| **huggingfaceserver** (CPU rock) | tokenisers, padding, batching, output rounding for the text models (measured through InferenceServices) |
 
 ### 4.1 The container path
 
@@ -135,9 +135,9 @@ command is stored with every result.
 
 ### 4.2 The InferenceService path
 
-On the MP2 cluster (Charmed Kubeflow 1.11, `kserve-controller` 0.17/stable), each model is
-uploaded to the profile's MinIO and declared as an InferenceService the way the MP2 runbook and
-CKF's UATs declare one: `serviceAccountName: kserve-controller-s3`, no Istio sidecar on the
+On a Charmed Kubeflow 1.11 cluster (`kserve-controller` 0.17/stable), each model is uploaded to
+the profile's MinIO and declared as an InferenceService the way CKF's documentation and UATs
+declare one: `serviceAccountName: kserve-controller-s3`, no Istio sidecar on the
 predictor, one replica, the runtime's own 1 CPU and 2 GiB, and **no runtime named**, so KServe
 chooses as it does for a user. Four declarations per model:
 
@@ -168,7 +168,7 @@ protocol version" when one is named).
 | Output method (sklearnserver) | `predict_proba` (`PREDICT_PROBA=true`); `predict` (the default) | `predict` is configuration | container |
 | Batch size | 32; 1 (first 1,000 golden rows); text: 1, 8, 32 | implementation | container; InferenceService (text) |
 | Deployment | container; InferenceService on CKF | implementation | both |
-| Library versions | aligned (as now); skewed | RQ4 fault | W5 |
+| Library versions | aligned; skewed | RQ4 fault | container; InferenceService |
 
 The container matrix is full factorial over image × protocol × datatype × method at batch 32 with
 `null` (V1, V2 and gRPC, FP64 and FP32). The `NaN` token is measured where it can matter (the two
@@ -245,9 +245,9 @@ exactly as the run encoded it, and a script that starts the image by digest with
 arguments and environment. `--check` starts that server and compares the answer bit for bit with
 the value the run recorded; when one row doesn't reproduce it (an effect of the batch), the batch the
 row travelled in is used instead. Each confirmed cause in Canonical's code, or in the upstream code
-it ships, becomes an issue with such a reproduction (§11).
+it ships, becomes an issue with such a reproduction (listed with the results below).
 
-**A worked case from W2.** adult/lr over V1 diverges on both images (365 of 5,000 scores move, by up
+**A worked case: V1 `null`.** adult/lr over V1 diverges on both images (365 of 5,000 scores move, by up
 to 0.126, and 10-11 decisions flip per operating point), while V2 FP64 doesn't. Stage 1 explains all
 of it. One missing value written as `null` makes KServe's `np.array(instances)` an object array
 holding `None`. scikit-learn's `SimpleImputer(missing_values=np.nan)` doesn't treat `None` as
@@ -258,7 +258,7 @@ forest, boosting models and XGBoost convert the object array to floats, so `None
 they are unaffected. The same 365 rows move end to end on Charmed Kubeflow (an InferenceService with
 the stable rock, V1).
 
-**Worked cases from W3.**
+**More worked cases.**
 
 - *Version skew behind a protocol choice.* Declared with `protocolVersion: v2`, every scikit-learn,
   XGBoost and LightGBM model lands on MLServer 1.5.0 (scikit-learn 1.4.1, NumPy 1.26) instead of the
@@ -269,7 +269,7 @@ the stable rock, V1).
   branch and returns `softmax([-d, d]) = sigmoid(2d)`; the served scores equal `sigmoid(2d)` to
   3e-16. Labels keep their sign, so `predict()` and decisions at 0.5 agree; every other threshold
   flips. HistGradientBoosting can't be unpickled at all: in a pipeline, scikit-learn 1.4.1 doesn't
-  know 1.5's `_RemainderColsList`; on its own (the two all-numeric datasets, found by the W4 walks),
+  know 1.5's `_RemainderColsList`; on its own (the two all-numeric datasets, found by the triage walks),
   NumPy 1.26 can't read the NumPy 2 `Generator` every fitted model keeps (`_feature_subsample_rng`).
 - *Batch size in the model's own library.* LogisticRegression on dense inputs (credit-g,
   creditcard-fraud) scores batches of one or two rows differently from batches of eight or more
@@ -277,7 +277,7 @@ the stable rock, V1).
   in-process batch-1 scores bit for bit. The cause is the BLAS kernel chosen for tiny matrices, not
   the server. Adult's pipeline produces a sparse matrix and is unaffected.
 
-**Results (W4).** 181 tabular runs and 6 text runs were walked, and every one is explained in process;
+**Results.** 181 tabular runs and 6 text runs were walked, and every one is explained in process;
 none of the 40 faithful runs walked as controls shows a cause. The real divergences are the two
 already found in RQ1 (MLServer 1.5.0's environment, #879; V1 `null`), and a second reason
 HistGradientBoosting can't load on MLServer (NumPy 1.26 can't read NumPy 2's `Generator`). The
@@ -322,7 +322,7 @@ scores; MLServer's scikit-learn 1.4.1 serves the model; V1 null into an imputer;
 one row per request; no fault. A run with two faults is counted once, under the one that dominates
 what it serves.
 
-### Results (W5)
+### Results
 
 [results/rq3/](../results/rq3/tables.md), 1,132 runs.
 
@@ -390,7 +390,7 @@ decision, by definition. Two things are measured instead: what the baselines do 
 instances, and how large a golden set the gate needs. A fault that changes F of N rows is in a
 uniform m-row golden set with probability 1 − C(N−F, m)/C(N, m), computed exactly.
 
-### Results (W5)
+### Results
 
 [results/rq4/](../results/rq4/tables.md), 1,096 instances (1,036 recorded, 60 injected).
 
@@ -463,20 +463,9 @@ reproduce it fails.
 - *Versions.* KServe 0.17, MLflow 3.15, and the rocks the charm deploys as of November 2026. Rocks
   are rebuilt often, so results are tied to image digests, not tags.
 - *Hardware.* One laptop CPU (Intel i7-8550U) for the container path. Numerics that depend on the
-  instruction set (OpenBLAS kernels chosen at run time) may differ on other CPUs, so the W3 cloud VM
-  run doubles as a second CPU.
+  instruction set (OpenBLAS kernels chosen at run time) may differ on other CPUs, so the InferenceService
+  runs, on a cloud VM, double as a second CPU.
 
 **Conclusion.** Flip rates carry Wilson intervals, but with hundreds of runs no claim should rest on
 one interval. The main claims are about whether a divergence exists and what causes it, and each is
 confirmed by an in-process reproduction, not by a rate.
-
-## 11. Status
-
-| Week | Work | Status |
-|---|---|---|
-| W1 | Corpus, reference path, noise floor | done |
-| W2 | Container harness; upstream images and rocks vs the reference; first tables; this document | done: [results/serving/](../results/serving/) |
-| W3 | InferenceService path on Charmed Kubeflow; MLServer, huggingfaceserver, gRPC, batch sizes; the full RQ1 matrix | done: [results/serving/](../results/serving/) |
-| W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | done: [results/rq2/](../results/rq2/); filed: [kserve/kserve#6874](https://github.com/kserve/kserve/issues/6874), [#6875](https://github.com/kserve/kserve/issues/6875), [kserve-rocks#369](https://github.com/canonical/kserve-rocks/issues/369), [#370](https://github.com/canonical/kserve-rocks/issues/370), a [correction on kserve-operators#879](https://github.com/canonical/kserve-operators/issues/879#issuecomment-7678102403); UAT proposal [charmed-kubeflow-uats#349](https://github.com/canonical/charmed-kubeflow-uats/issues/349) |
-| W5 | RQ3; RQ4 gate and fault injection; the gate as a product (CLI, KFP components, image check); KServe v0.22.0-rc1 | done: [results/rq3/](../results/rq3/tables.md), [results/rq4/](../results/rq4/tables.md), [Charmed Kubeflow runs](../results/rq4/ckf-gated-deploy.md), [results/upgrade/](../results/upgrade/README.md) |
-| W6-W7 | Paper, v0.1, arXiv (28 December 2026) | |

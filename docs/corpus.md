@@ -119,7 +119,7 @@ The SST-2 model is the example KServe's own `huggingfaceserver` documentation us
 cross-encoder is the kind of model behind hallucination and factual-consistency detectors. Its
 sentence-pair inputs and SentencePiece tokenizer stress pre-processing (pairing, truncation,
 special tokens). KServe 0.17's `huggingfaceserver` passes V1 `instances` straight to the
-tokenizer, so `[premise, hypothesis]` pairs should arrive as pairs; W3 verifies that. The
+tokenizer, so `[premise, hypothesis]` pairs should arrive as pairs; the serving runs check that. The
 reference scores one example per forward pass (no padding), so batch effects are measured as a
 serving factor rather than baked into the reference.
 
@@ -166,9 +166,9 @@ The golden set is a seeded uniform sample of 5,000 test rows (all of them when t
 smaller, and all 56,962 for creditcard-fraud). No golden row was seen in training or in
 threshold selection.
 
-## Leads, and what the container harness found (W2)
+## Leads, and what the container harness found
 
-Leads L1-L5 were found while building the corpus. W2's harness answered most of them and found
+Leads L1-L5 were found while building the corpus. The container harness answered most of them and found
 five more. Measured results are in [results/serving/](../results/serving/tables.md), and the
 method in [design.md](design.md).
 
@@ -178,7 +178,7 @@ method in [design.md](design.md).
   default settings MLflow refuses to log the corpus pipeline and the forest at all (skops'
   untrusted types). Charmed Kubeflow's own UATs work around this with
   `serialization_format="cloudpickle"`, as the corpus does.
-- **L2: MLServer is not rebuilt. Measured (W3).** The charm's `kserve-mlserver` runs upstream
+- **L2: MLServer is not rebuilt. Measured.** The charm's `kserve-mlserver` runs upstream
   `seldonio/mlserver:1.5.0` (scikit-learn 1.4.1, NumPy 1.26, MLflow 2.10, RHEL 9 base), and KServe
   picks it for any scikit-learn, XGBoost or LightGBM InferenceService declared with
   `protocolVersion: v2`. Logistic-regression probabilities come back wrong on every row
