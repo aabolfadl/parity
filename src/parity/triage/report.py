@@ -11,6 +11,7 @@ process, gives exactly what HTTP returned).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,9 @@ def _what(error: str | None) -> str:
         kind = error.split(":", 1)[0]
         reason = error.rsplit("Error: ", 1)[1].strip().splitlines()[0][:110]
         return f"{kind}: {reason}"
-    return ":".join(_first_line(error).split(":")[:2])
+    # "Can't get attribute 'X' on <module 'a.b' from '/path/a/b.py'>": the module, not its path.
+    text = re.sub(r" on <module '([^']+)'[^>]*>?", r" in \1", (error or "").strip())
+    return ":".join(_first_line(text).split(":")[:2])
 
 
 def case(r: dict[str, Any]) -> str:
