@@ -206,3 +206,21 @@ def test_kserve_refuses_only_the_v1_body_holding_a_nan_token(model_dir: Path) ->
     assert np.isnan(res.arrays["env"]).tolist() == [False, True, False]
     assert res.results["served"]["failed"] == [1]
     assert res.arrays["served"].shape == (3, 2)
+
+
+ROCK = RUNTIMES["sklearnserver"].images["rock"]
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(
+    subprocess.run(["docker", "image", "inspect", ROCK], capture_output=True).returncode != 0,
+    reason=f"needs docker and {ROCK} pulled",
+)
+def test_the_runner_takes_a_rocks_service_environment(model_dir: Path) -> None:
+    req = executors.Request()
+    req.add_model_dir(model_dir, ["model.pkl"])
+    req.op("env", id="env")
+    req.op("load", id="srv", loader="kserve-sklearn", model_name="m")
+    res = executors.DockerExecutor(ROCK).run(req)
+    assert res.results["env"]["service_env"]["applied"]["PYTHONPATH"] == "/sklearnserver"
+    assert res.ok("srv")

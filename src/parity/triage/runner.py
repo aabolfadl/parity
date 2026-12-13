@@ -135,6 +135,53 @@ def _cpu():
     return out
 
 
+PEBBLE_LAYERS = "/var/lib/pebble/default/layers"
+
+
+def _service_env():
+    """The environment a rock's Pebble layers give its services. A rock starts its server through
+    Pebble, so variables such as PYTHONPATH (the huggingfaceserver rock needs it to import its
+    model class) are not in the image's own environment. The layers are YAML, read here without
+    a YAML library: each service's ``environment:`` block of ``KEY: value`` lines."""
+    import glob
+
+    env = {}
+    for path in sorted(glob.glob(os.path.join(PEBBLE_LAYERS, "*.yaml"))):
+        with open(path) as f:
+            lines = f.read().splitlines()
+        block = None
+        for line in lines:
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip())
+            if block is not None and indent <= block:
+                block = None
+            if text == "environment:":
+                block = indent
+            elif block is not None and ":" in text:
+                key, value = text.split(":", 1)
+                env[key.strip()] = value.strip().strip("'\"")
+    return env
+
+
+def _apply_service_env():
+    """Apply the rock's service environment before anything is imported, as Pebble would.
+    LD_PRELOAD takes effect only when a process starts, so it is reported, not applied."""
+    env = _service_env()
+    applied = {}
+    for key, value in env.items():
+        if key == "LD_PRELOAD":
+            continue
+        if key == "PYTHONPATH":
+            for entry in reversed([e for e in value.split(":") if e]):
+                if entry not in sys.path:
+                    sys.path.insert(0, entry)
+        os.environ[key] = value
+        applied[key] = value
+    return {"applied": applied, "not_applied": sorted(set(env) - set(applied))}
+
+
 def op_env(state, op):
     try:
         import importlib.metadata as md
@@ -157,6 +204,7 @@ def op_env(state, op):
             for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
             if k in os.environ
         },
+        "service_env": state.get("service_env"),
     }
     try:
         import numpy  # noqa: F401  (load NumPy's BLAS so threadpoolctl sees it)
@@ -660,6 +708,7 @@ def run(header, blobs):
         "outputs": [],
         "failed_rows": {},
         "tmp": tempfile.mkdtemp(prefix="parity-triage-"),
+        "service_env": _apply_service_env(),
     }
     results = {}
     for op in header["ops"]:
