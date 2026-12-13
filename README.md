@@ -22,11 +22,11 @@ parity replays a fixed validation set through every path a model can take to pro
 It reports where decisions differ, why, and what that would cost. It will ship the check as a
 Kubeflow Pipelines gate that runs before a model is promoted.
 
-> **Status: week 3 of 7.** The full RQ1 matrix has run: 1,150 served runs and 12.9 million
+> **Status: week 4 of 7.** The full RQ1 matrix has run: 1,150 served runs and 12.9 million
 > replayed predictions, from containers (KServe's upstream images and Canonical's rocks; V1, V2
 > and gRPC; batch sizes 32 and 1) and from InferenceServices on Charmed Kubeflow 1.11 (KServe's
-> servers, MLServer, huggingfaceserver). Tables: [results/serving/](results/serving/tables.md);
-> method: [docs/design.md](docs/design.md). Next: RQ2 triage, issues upstream, then the gate and
+> servers, MLServer, huggingfaceserver). RQ2 has walked every divergent run to its cause, inside
+> the image that served it: [results/rq2/](results/rq2/tables.md). Next: RQ3 and the gate, then
 > the preprint (arXiv, 28 December 2026). See the [roadmap](#roadmap).
 
 ## Quick start
@@ -37,6 +37,8 @@ uv run parity corpus build -d credit-g     # fetch, train 5 models, choose thres
 uv run parity reference -d credit-g        # reload every artifact and record scores and decisions
 uv run parity serve -d credit-g            # replay through KServe's servers in Docker (upstream + rock)
 uv run parity compare                      # compare every served run with the reference; write tables
+uv run parity triage                       # walk every divergent run to its cause, inside its image
+uv run parity repro -p <path> -d credit-g -m lr --check   # one row, one request, one script
 ```
 
 `parity corpus build` with no `-d` builds all six tabular datasets (about 6 minutes on a
@@ -230,6 +232,72 @@ uv run parity compat
 uv run parity compare                  # writes results/serving/
 ```
 
+## Root causes (RQ2, week 4)
+
+`parity triage` takes each divergent run and recomputes its answer at every stage between the
+validated model and the response, changing one thing per step: the machine, the model file the
+runtime loads, the batch size, the thread settings, the rows the server's own decoder builds from
+the request bodies as sent, the image's libraries, the runtime's own model class called in
+process, and finally what was served. The steps that need the serving image run inside it, by
+digest: `docker run` on a laptop, a pod on the cluster for an InferenceService. The first step
+that fails, else the first that flips a decision, is the cause
+([design §6](docs/design.md#6-root-causes-rq2)). Faithful runs are walked the same way as
+controls.
+
+`parity repro` then turns any triaged run into the smallest reproduction: the model, the one row
+the divergence moves most, encoded exactly as the run sent it, and a script that starts the same
+image by digest and sends it. `--check` confirms the answer bit for bit.
+
+| Cause (the first step that changes the answer) | Runs | Decisions flipped | Where it goes |
+|---|---|---|---|
+| Transport: an FP32 tensor rounds every feature | 50 | 0 | not a bug: the client asked for FP32 |
+| Transport: MLServer's MLflow runtime refuses FP32 for a float64 signature (HTTP 500) | 30 | every row fails | not a bug, if an unhelpful 500 |
+| Environment: MLServer 1.5.0 can't load HistGradientBoosting (`_RemainderColsList` on 4 datasets, NumPy's `PCG64` on 2) | 30 | every row fails | [#879](https://github.com/canonical/kserve-operators/issues/879), plus a correction comment (drafted) |
+| Transport: V1 refuses a body holding a `NaN` token (every body, or some) | 32 | those rows fail | not a bug: JSON has no NaN |
+| Batch size 1: OpenBLAS picks another kernel for a one-row matrix | 17 | 0 | not a bug: in process too |
+| Environment: MLServer 1.5.0's scikit-learn 1.4.1 scores logistic regression as `sigmoid(2d)` | 12 | 7,720 | [#879](https://github.com/canonical/kserve-operators/issues/879) |
+| Transport: V1 `null` becomes `None`, which an imputer doesn't treat as missing | 9 | 172 | upstream KServe issue + kserve-rocks issue (drafted) |
+| None: a forest's own thread jitter | 1 | 0 | noise |
+| Text: the node's CPU, torch 2.10 vs 2.9.1, padding (up to 1.3e-5 in logits) | 6 | 0 labels | not a bug |
+
+181 tabular runs and 6 text runs, plus 40 faithful runs walked as controls (none shows a cause).
+The decisions flipped by MLServer are counted over both V2 datatypes (3,860 per datatype, as in
+RQ1).
+
+Every divergence is explained in process: the runtime's model class, called inside the image on
+the same request bodies, returns what was served, so HTTP, the pod, Knative and Istio add nothing.
+
+**Real divergences, and where they go.**
+
+- *MLServer 1.5.0's scikit-learn 1.4.1* (logistic regression as `sigmoid(2d)`; HistGradientBoosting
+  can't be loaded): filed as
+  [canonical/kserve-operators#879](https://github.com/canonical/kserve-operators/issues/879) in
+  week 3. The walk confirms it is the image's environment and nothing else.
+- *V1 `null` is never imputed* (KServe's `get_predict_input` keeps `None`): an upstream KServe
+  issue with a one-line fix tested in both images, and a short kserve-rocks issue linking it
+  (drafted).
+- *huggingfaceserver can't serve sentence pairs*, found while building the text paths: an
+  upstream issue with a tested fix, and a short kserve-rocks issue (drafted).
+
+**Not bugs (the equivalence note).** An FP32 tensor rounds every feature: the client asked for
+it, and no decision flipped. Batch size 1 moves logistic-regression scores by up to 37 ULP because
+OpenBLAS picks another kernel for a one-row matrix, in process as well. A V1 body holding a `NaN`
+token is refused, since JSON has no NaN; that is why V1 clients send `null`, which leads to the
+issue above. MLServer's MLflow runtime refuses FP32 for a float64 signature with HTTP 500: correct,
+if unhelpful. A forest's 1-2 ULP are its own thread jitter. The text classifiers' logits move by up to 1.3e-5, with no label flipped and at most 4 of
+1,000 MNLI probabilities changed in the fourth decimal: the node's CPU, torch 2.10 in the rock
+against 2.9.1, and padding in a batch contribute about equally, and huggingfaceserver itself adds
+nothing.
+
+To reproduce:
+
+```bash
+uv run parity triage                    # containers on the laptop: docker run in each image
+uv run parity triage --where pod -n <profile>     # InferenceServices: a pod on the cluster per image
+uv run --extra text parity triage --text --where pod -n <profile> --cpu 4
+uv run parity triage-report             # writes results/rq2/
+```
+
 ## Roadmap
 
 | Week | Work |
@@ -237,7 +305,7 @@ uv run parity compare                  # writes results/serving/
 | W1 (16-22 Nov) | Corpus, repository, reference path. **Done** |
 | W2 (23-29 Nov) | Container harness: upstream `sklearnserver` / `xgbserver` / `lgbserver` and Canonical's rocks vs the reference over V1 and V2 REST; first comparison tables; design doc. **Done** |
 | W3 (30 Nov-6 Dec) | `InferenceService` path on Charmed Kubeflow; MLServer, `huggingfaceserver`, gRPC, batch sizes; the full RQ1 matrix. **Done** |
-| W4 (7-13 Dec) | RQ2: ablate every divergence to a root cause; issues upstream |
+| W4 (7-13 Dec) | RQ2: ablate every divergence to a root cause (`parity triage`, `parity repro`); issues upstream; the serving-fidelity UAT proposal. **Done** |
 | W5 (14-20 Dec) | RQ3: decision flips and cost at operating points; RQ4: the KFP fidelity gate and fault injection |
 | W6-W7 | Paper, v0.1 release, arXiv on 28 December |
 
