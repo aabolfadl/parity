@@ -101,6 +101,11 @@ extend-exclude = ["src/parity/serving/proto/*_pb2*.py", "src/parity/serving/prot
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "NPY", "PTH", "C4", "PIE", "RET"]
 
+[tool.ruff.lint.per-file-ignores]
+# The runner executes inside serving images (Python 3.10 and up, standard library and NumPy
+# only at import time), so it sticks to os.path and plain try/except.
+"src/parity/triage/runner.py" = ["PTH", "SIM105"]
+
 [tool.pyright]
 include = ["src", "tests"]
 exclude = ["src/parity/serving/proto"]

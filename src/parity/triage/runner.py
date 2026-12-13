@@ -1,0 +1,642 @@
+# pyright: reportMissingImports=false
+"""The code triage runs *inside* an environment: the reference venv, a serving image, a pod.
+
+It is one self-contained file. parity sends its source and a request to ``python -c BOOTSTRAP``
+over stdin, so the same code runs wherever a Python interpreter does: in-process on the host, in
+``docker run`` against a KServe image or a rock, or in ``kubectl exec`` inside a pod on a
+cluster. It imports only the standard library and NumPy at module level, and it must stay valid
+Python 3.10 (MLServer 1.5.0's image runs 3.10). Everything else (scikit-learn, XGBoost,
+LightGBM, KServe, MLServer, transformers) is imported by the operation that needs it, from
+whatever the environment has installed. That is the point: the operation runs on the
+environment's own libraries and the server's own code.
+
+Wire format (both directions): one JSON header line, then the blobs it lists, back to back, as
+raw bytes. A blob is a model file or a ``.npy`` array (object arrays are pickled, which is how a
+decoded V1 batch holding ``None`` survives the trip). Responses start after a marker line,
+because libraries print to stdout; the runner also points fd 1 at stderr while it works.
+
+Operations (``op``), run in order; each one's result is stored under its ``id``:
+
+  env      Python, the packages that matter, CPU model and flags, BLAS as threadpoolctl sees it
+  files    write blobs into a directory (a model directory the way a server sees /mnt/models)
+  load     load a model: a pickle (scikit-learn), an XGBoost or LightGBM booster, or the
+           serving runtime's own model class (KServe's SKLearnModel, XGBoostModel,
+           LightGBMModel; MLServer's SKLearnModel)
+  decode   turn request bodies into the array the server hands to the model, with the server's
+           own decoder (KServe: orjson + get_predict_input for V1, FastAPI's json.loads +
+           pydantic + InferRequest for V2, InferRequest.from_grpc for gRPC; MLServer: its
+           NumpyRequestCodec)
+  score    call a loaded model on an array (a sent blob or a decode result), in batches
+  serve    call the runtime's model class on request bodies, in process: everything the server
+           does except HTTP
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import platform
+import sys
+import tempfile
+import traceback
+
+MARKER = b"@@parity-triage-response@@\n"
+
+# Run with: python -c BOOTSTRAP < (source line, request header line, blobs...)
+BOOTSTRAP = (
+    "import sys,json;src=json.loads(sys.stdin.buffer.readline());"
+    "g={'__name__':'parity_triage_runner'};exec(compile(src,'parity_triage_runner','exec'),g);"
+    "g['main']()"
+)
+
+PACKAGES = (
+    "numpy",
+    "scipy",
+    "scikit-learn",
+    "xgboost",
+    "lightgbm",
+    "pandas",
+    "joblib",
+    "threadpoolctl",
+    "kserve",
+    "mlserver",
+    "mlserver-sklearn",
+    "mlserver-xgboost",
+    "mlserver-lightgbm",
+    "mlserver-mlflow",
+    "mlflow",
+    "torch",
+    "transformers",
+    "tokenizers",
+    "huggingfaceserver",
+    "orjson",
+    "pydantic",
+    "fastapi",
+)
+
+
+# ---------------------------------------------------------------------------------------------
+# blobs
+
+
+def _read_exact(stream, n):
+    chunks, left = [], n
+    while left:
+        chunk = stream.read(min(left, 1 << 22))
+        if not chunk:
+            raise EOFError(f"stdin ended {left} bytes early")
+        chunks.append(chunk)
+        left -= len(chunk)
+    return b"".join(chunks)
+
+
+def _to_npy(array):
+    import numpy as np
+
+    buf = io.BytesIO()
+    np.save(buf, np.asarray(array), allow_pickle=True)
+    return buf.getvalue()
+
+
+def _from_npy(data):
+    import numpy as np
+
+    return np.load(io.BytesIO(data), allow_pickle=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# env
+
+
+def _cpu():
+    out = {"machine": platform.machine(), "cpu_count": os.cpu_count()}
+    try:
+        out["affinity"] = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        pass
+    try:
+        with open("/proc/cpuinfo") as f:
+            info = f.read()
+        for line in info.splitlines():
+            if line.startswith("model name") and "model" not in out:
+                out["model"] = line.split(":", 1)[1].strip()
+            if line.startswith("flags") and "flags" not in out:
+                flags = set(line.split(":", 1)[1].split())
+                keep = ("avx", "avx2", "fma", "avx512f", "avx512_vnni", "amx_tile", "f16c")
+                out["flags"] = sorted(f for f in keep if f in flags)
+    except OSError:
+        pass
+    try:  # the CPU quota a container runs under
+        with open("/sys/fs/cgroup/cpu.max") as f:
+            out["cgroup_cpu_max"] = f.read().strip()
+    except OSError:
+        pass
+    return out
+
+
+def op_env(state, op):
+    try:
+        import importlib.metadata as md
+
+        versions = {}
+        for name in PACKAGES:
+            try:
+                versions[name] = md.version(name)
+            except md.PackageNotFoundError:
+                pass
+    except ImportError:
+        versions = {}
+    out = {
+        "python": platform.python_version(),
+        "executable": sys.executable,
+        "packages": versions,
+        "cpu": _cpu(),
+        "threads_env": {
+            k: os.environ[k]
+            for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+            if k in os.environ
+        },
+    }
+    try:
+        import numpy  # noqa: F401  (load NumPy's BLAS so threadpoolctl sees it)
+        from threadpoolctl import threadpool_info
+
+        out["blas"] = [
+            {k: p.get(k) for k in ("internal_api", "version", "architecture", "num_threads")}
+            for p in threadpool_info()
+        ]
+    except Exception as e:  # threadpoolctl is absent from some images
+        out["blas"] = {"error": repr(e)}
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# files and models
+
+
+def op_files(state, op):
+    root = os.path.join(state["tmp"], op.get("dir", "model"))
+    for name in op["blobs"]:
+        rel = op["paths"].get(name, name) if "paths" in op else name
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(state["blobs"][name])
+    state["dirs"][op.get("dir", "model")] = root
+    return {"dir": root, "files": sorted(os.listdir(root))}
+
+
+def _model_dir(state, op):
+    return state["dirs"][op.get("dir", "model")]
+
+
+def op_load(state, op):
+    loader = op["loader"]
+    directory = _model_dir(state, op)
+    path = os.path.join(directory, op["file"]) if op.get("file") else directory
+    overrides = op.get("overrides") or {}
+    if loader == "pickle":
+        import joblib
+
+        model = joblib.load(path)
+        if overrides:
+            model.set_params(**overrides)
+        kind = "sklearn"
+    elif loader == "xgb-booster":
+        import xgboost as xgb
+
+        model = xgb.Booster(params=overrides or None, model_file=path)
+        kind = "xgb"
+    elif loader == "lgb-booster":
+        import lightgbm as lgb
+
+        model = lgb.Booster(model_file=path, params=overrides or None)
+        kind = "lgb"
+    elif loader == "mlflow-native":
+        import importlib
+
+        model = importlib.import_module(f"mlflow.{op['flavor']}").load_model(directory)
+        if overrides:
+            model.set_params(**overrides)
+        kind = "sklearn"  # the scikit-learn API every native flavor here exposes
+    elif loader == "mlflow-pyfunc":
+        import mlflow.pyfunc
+
+        model = mlflow.pyfunc.load_model(directory)
+        kind = "pyfunc"
+    elif loader.startswith("kserve-"):
+        model = _load_kserve(loader, op["model_name"], directory, op.get("nthread", 1))
+        kind = loader
+    elif loader.startswith("mlserver-"):
+        model = _load_mlserver(loader, op["model_name"], directory, op["file"])
+        kind = loader
+    else:
+        raise ValueError(f"unknown loader {loader!r}")
+    state["models"][op["id"]] = {"model": model, "kind": kind, "positive": op.get("positive", 1)}
+    return {"kind": kind, "type": type(model).__module__ + "." + type(model).__name__}
+
+
+def _load_kserve(loader, name, directory, nthread):
+    if loader == "kserve-sklearn":
+        from sklearnserver.model import SKLearnModel
+
+        model = SKLearnModel(name, directory)
+    elif loader == "kserve-xgb":
+        from xgbserver.model import XGBoostModel
+
+        model = XGBoostModel(name, directory, nthread)
+    elif loader == "kserve-lgb":
+        from lgbserver.model import LightGBMModel
+
+        model = LightGBMModel(name, directory, nthread)
+    else:
+        raise ValueError(f"unknown KServe runtime {loader!r}")
+    model.load()
+    return model
+
+
+def _load_mlserver(loader, name, directory, file):
+    import asyncio
+
+    from mlserver.settings import ModelParameters, ModelSettings
+
+    if loader == "mlserver-sklearn":
+        from mlserver_sklearn import SKLearnModel as cls
+    elif loader == "mlserver-xgboost":
+        from mlserver_xgboost import XGBoostModel as cls
+    elif loader == "mlserver-lightgbm":
+        from mlserver_lightgbm import LightGBMModel as cls
+    elif loader == "mlserver-mlflow":
+        from mlserver_mlflow import MLflowRuntime as cls
+    else:
+        raise ValueError(f"unknown MLServer runtime {loader!r}")
+    uri = os.path.join(directory, file) if file else directory
+    settings = ModelSettings(name=name, implementation=cls, parameters=ModelParameters(uri=uri))
+    model = cls(settings)
+    asyncio.run(model.load())
+    return model
+
+
+# ---------------------------------------------------------------------------------------------
+# decoding: the array the server hands to the model
+
+
+def _kserve_dataplane():
+    from kserve.model_repository import ModelRepository
+    from kserve.protocol.dataplane import DataPlane
+
+    return DataPlane(model_registry=ModelRepository())
+
+
+def _kserve_payload(protocol, body, model_name):
+    """The object KServe's REST or gRPC handler passes to the model's ``predict``."""
+    if protocol == "v1":
+        # V1Endpoints.predict: the raw body goes to DataPlane.decode, which parses it with orjson.
+        payload, _ = _kserve_dataplane().decode(
+            body=body, headers={"content-type": "application/json"}
+        )
+        return payload
+    if protocol == "v2":
+        # V2Endpoints.infer: FastAPI parses the JSON body (Starlette's json.loads) into the
+        # InferenceRequest pydantic model, then DataPlane.decode builds an InferRequest.
+        from kserve.protocol.rest.v2_datamodels import InferenceRequest
+
+        request = InferenceRequest.model_validate(json.loads(body))
+        payload, _ = _kserve_dataplane().decode(
+            body=request, headers={}, protocol_version="v2", model_name=model_name
+        )
+        return payload
+    if protocol == "grpc":
+        from kserve.protocol.grpc import grpc_predict_v2_pb2 as pb
+        from kserve.protocol.infer_type import InferRequest
+
+        message = pb.ModelInferRequest()
+        message.ParseFromString(body)
+        return InferRequest.from_grpc(message)
+    raise ValueError(f"unknown protocol {protocol!r}")
+
+
+def _mlserver_request(protocol, body, model_name):
+    if protocol != "v2":
+        raise ValueError("MLServer is driven over V2 REST here")
+    from mlserver.types import InferenceRequest
+
+    return InferenceRequest.model_validate(json.loads(body))
+
+
+def _decode_one(server, protocol, body, model_name, columns):
+    if server == "kserve":
+        from kserve.utils.utils import get_predict_input
+
+        payload = _kserve_payload(protocol, body, model_name)
+        return get_predict_input(payload, columns=columns)
+    if server == "mlserver":
+        from mlserver.codecs import NumpyRequestCodec
+
+        return NumpyRequestCodec.decode_request(_mlserver_request(protocol, body, model_name))
+    raise ValueError(f"unknown server {server!r}")
+
+
+def op_decode(state, op):
+    import numpy as np
+
+    parts = []
+    for name in op["bodies"]:
+        parts.append(
+            _decode_one(
+                op["server"],
+                op["protocol"],
+                state["blobs"][name],
+                op.get("model_name", "m"),
+                op.get("columns"),
+            )
+        )
+    # One array per request body, as the server sees them: a batch holding None decodes to an
+    # object array while its neighbours stay float64, and joining them would hide that.
+    parts = [p.to_numpy() if hasattr(p, "iloc") else np.asarray(p) for p in parts]
+    names = []
+    for i, part in enumerate(parts):
+        name = f"{op['id']}/{i}"
+        state["arrays"][name] = part
+        names.append(name)
+    state["parts"][op["id"]] = names
+    if op.get("return_parts"):
+        state["outputs"].extend(names)
+    dtypes = sorted({str(p.dtype) for p in parts})
+    kinds = sorted({type(v).__name__ for p in parts if p.dtype == object for v in p.ravel()})
+    return {
+        "dtypes": dtypes,
+        "rows": int(sum(len(p) for p in parts)),
+        "object_kinds": kinds,
+        "parts": len(parts),
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# scoring
+
+
+def _array(state, name):
+    if name in state["arrays"]:
+        return state["arrays"][name]
+    array = _from_npy(state["blobs"][name])
+    state["arrays"][name] = array
+    return array
+
+
+def _call(entry, X, method):
+    import numpy as np
+
+    model, kind = entry["model"], entry["kind"]
+    if kind == "sklearn":
+        if method == "proba":
+            return np.asarray(model.predict_proba(X))[:, entry["positive"]]
+        if method == "predict":
+            return np.asarray(model.predict(X))
+        if method == "decision":
+            return np.asarray(model.decision_function(X))
+        raise ValueError(f"unknown method {method!r} for scikit-learn")
+    if kind == "xgb":
+        import xgboost as xgb
+
+        return np.asarray(model.predict(xgb.DMatrix(X, nthread=1)))
+    if kind == "lgb":
+        return np.asarray(model.predict(X))
+    if kind == "pyfunc":
+        if method != "predict":
+            raise ValueError("an MLflow pyfunc model only predicts")
+        return np.asarray(model.predict(X)).reshape(len(X), -1)[:, 0]
+    raise ValueError(f"score needs a plain model, not {kind}")
+
+
+def _inputs(state, op):
+    """The arrays a score reads: one array, a list of them, or the parts of a decode."""
+    spec = op["input"]
+    if isinstance(spec, str) and spec in state["parts"]:
+        spec = state["parts"][spec]
+    names = [spec] if isinstance(spec, str) else list(spec)
+    return [_array(state, name) for name in names]
+
+
+def op_score(state, op):
+    import numpy as np
+
+    entry = state["models"][op["model"]]
+    parts = []
+    for X in _inputs(state, op):
+        batch = op.get("batch") or len(X)
+        parts.extend(_call(entry, X[i : i + batch], op["method"]) for i in range(0, len(X), batch))
+    out = np.concatenate(parts) if parts else np.empty(0)
+    state["arrays"][op["id"]] = out
+    state["outputs"].append(op["id"])
+    return {"dtype": str(out.dtype), "shape": list(out.shape)}
+
+
+# ---------------------------------------------------------------------------------------------
+# serving in process
+
+
+def _kserve_result(response):
+    import numpy as np
+
+    if isinstance(response, dict):
+        return np.asarray(response["predictions"])
+    return np.asarray(response.outputs[0].as_numpy())
+
+
+def _mlserver_result(response, output):
+    import numpy as np
+    from mlserver.codecs import NumpyCodec
+
+    outputs = {o.name: o for o in response.outputs}
+    chosen = outputs.get(output) if output else response.outputs[0]
+    return np.asarray(NumpyCodec.decode_output(chosen))
+
+
+def op_serve(state, op):
+    import asyncio
+
+    import numpy as np
+
+    entry = state["models"][op["model"]]
+    model, kind = entry["model"], entry["kind"]
+    if op.get("env"):
+        os.environ.update(op["env"])
+    parts = []
+    for name in op["bodies"]:
+        body = state["blobs"][name]
+        if kind.startswith("kserve-"):
+            payload = _kserve_payload(op["protocol"], body, op.get("model_name", "m"))
+            parts.append(_kserve_result(model.predict(payload)))
+        elif kind.startswith("mlserver-"):
+            request = _mlserver_request(op["protocol"], body, op.get("model_name", "m"))
+            response = asyncio.run(model.predict(request))
+            parts.append(_mlserver_result(response, op.get("output")))
+        else:
+            raise ValueError(f"serve needs a runtime model class, not {kind}")
+    out = np.concatenate(parts, axis=0) if parts else np.empty(0)
+    state["arrays"][op["id"]] = out
+    state["outputs"].append(op["id"])
+    return {"dtype": str(out.dtype), "shape": list(out.shape)}
+
+
+# ---------------------------------------------------------------------------------------------
+# text classifiers (transformers, and huggingfaceserver's own model class)
+
+
+def op_hf_load(state, op):
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    directory = _model_dir(state, op)
+    if op.get("threads"):
+        torch.set_num_threads(int(op["threads"]))
+    tokenizer = AutoTokenizer.from_pretrained(directory)
+    model = AutoModelForSequenceClassification.from_pretrained(directory, dtype=torch.float32)
+    model.eval()
+    state["models"][op["id"]] = {"model": model, "tokenizer": tokenizer, "kind": "hf"}
+    return {
+        "torch_threads": torch.get_num_threads(),
+        "labels": model.config.num_labels,
+        "max_position_embeddings": getattr(model.config, "max_position_embeddings", None),
+    }
+
+
+def op_hf_logits(state, op):
+    """Logits for rows of text. ``pair`` tokenizes each row's sentences as a pair, one row per
+    forward pass (the reference). ``joined`` sends each row as one string (a pair joined by the
+    separator, as huggingfaceserver must receive it) in padded batches, as the server does."""
+    import numpy as np
+    import torch
+
+    entry = state["models"][op["model"]]
+    model, tokenizer = entry["model"], entry["tokenizer"]
+    rows = json.loads(state["blobs"][op["texts"]])
+    batch = op.get("batch") or 1
+    out = []
+    with torch.inference_mode():
+        if op["mode"] == "pair":
+            for row in rows:
+                enc = tokenizer(*row, return_tensors="pt", truncation=True)
+                out.append(model(**enc).logits.numpy())
+        else:
+            sep = op.get("separator", " [SEP] ")
+            texts = [sep.join(r) for r in rows]
+            for i in range(0, len(texts), batch):
+                enc = tokenizer(
+                    texts[i : i + batch],
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=op.get("max_length"),
+                )
+                out.append(model(**enc).logits.numpy())
+    logits = np.concatenate(out, axis=0).astype(np.float32)
+    state["arrays"][op["id"]] = logits
+    state["outputs"].append(op["id"])
+    return {"shape": list(logits.shape), "torch_threads": torch.get_num_threads()}
+
+
+def op_hf_serve(state, op):
+    """huggingfaceserver's HuggingfaceEncoderModel, built the way its __main__ builds it, called
+    in process on V1 bodies; the raw logits it returns (``--return_raw_logits``)."""
+    import asyncio
+
+    import numpy as np
+    import torch
+    from huggingfaceserver.encoder_model import HuggingfaceEncoderModel
+    from huggingfaceserver.task import infer_task_from_model_architecture
+    from transformers import AutoConfig
+
+    directory = _model_dir(state, op)
+    config = AutoConfig.from_pretrained(directory)
+    model = HuggingfaceEncoderModel(
+        model_name=op.get("model_name", "m"),
+        model_id_or_path=directory,
+        task=infer_task_from_model_architecture(config),
+        model_config=config,
+        max_length=None,
+        dtype=torch.float32,
+        return_raw_logits=True,
+    )
+    model.load()
+    rows = []
+    for name in op["bodies"]:
+        payload = json.loads(state["blobs"][name])
+        response = asyncio.run(model(payload, headers={}))
+        if isinstance(response, tuple):
+            response = response[0]
+        for p in response["predictions"]:
+            rows.append([float(p[k]) for k in sorted(p, key=lambda k: int(k))])
+    logits = np.asarray(rows, dtype=np.float64)
+    state["arrays"][op["id"]] = logits
+    state["outputs"].append(op["id"])
+    return {"shape": list(logits.shape), "torch_threads": torch.get_num_threads()}
+
+
+OPS = {
+    "hf_load": op_hf_load,
+    "hf_logits": op_hf_logits,
+    "hf_serve": op_hf_serve,
+    "env": op_env,
+    "files": op_files,
+    "load": op_load,
+    "decode": op_decode,
+    "score": op_score,
+    "serve": op_serve,
+}
+
+
+# ---------------------------------------------------------------------------------------------
+# entry point
+
+
+def run(header, blobs):
+    """Run every operation; one that fails records its error and the rest still run."""
+    state = {
+        "blobs": blobs,
+        "arrays": {},
+        "parts": {},
+        "models": {},
+        "dirs": {},
+        "outputs": [],
+        "tmp": tempfile.mkdtemp(prefix="parity-triage-"),
+    }
+    results = {}
+    for op in header["ops"]:
+        key = op.get("id", op["op"])
+        try:
+            results[key] = {"ok": True, **OPS[op["op"]](state, op)}
+        except BaseException as e:  # a crash is a finding (a model that can't load)
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            results[key] = {
+                "ok": False,
+                "error": f"{type(e).__name__}: {e}"[:2000],
+                "traceback": traceback.format_exc()[-4000:],
+            }
+    send = [k for k in header.get("return", state["outputs"]) if k in state["arrays"]]
+    out_blobs = [(k, _to_npy(state["arrays"][k])) for k in send]
+    return results, out_blobs
+
+
+def main():
+    stdin = sys.stdin.buffer
+    header = json.loads(stdin.readline())
+    blobs = {b["name"]: _read_exact(stdin, b["size"]) for b in header.get("blobs", [])}
+    out_fd = os.dup(1)  # keep the real stdout for the response
+    os.dup2(2, 1)  # anything a library prints goes to stderr
+    sys.stdout = sys.stderr
+    results, out_blobs = run(header, blobs)
+    response = {"results": results, "blobs": [{"name": k, "size": len(v)} for k, v in out_blobs]}
+    with os.fdopen(out_fd, "wb") as out:
+        out.write(MARKER)
+        out.write(json.dumps(response).encode() + b"\n")
+        for _, data in out_blobs:
+            out.write(data)
+        out.flush()
+
+
+if __name__ == "__main__":
+    main()
