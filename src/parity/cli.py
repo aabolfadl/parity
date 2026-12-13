@@ -409,5 +409,46 @@ def compare_cmd(
     console.print(f"Tables: [cyan]{path}[/]")
 
 
+@app.command("triage")
+def triage_cmd(
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    path: Annotated[
+        str, typer.Option("--path", "-p", help="Only served paths matching this glob.")
+    ] = "*",
+    dataset: DatasetOpt = None,
+    model: ModelOpt = None,
+    controls: Annotated[
+        int, typer.Option(help="Also triage this many non-divergent runs, as controls.")
+    ] = 0,
+    where: Annotated[
+        str, typer.Option(help="auto: docker if the image is local, else a pod; or docker, pod.")
+    ] = "auto",
+    namespace: Annotated[
+        str, typer.Option("--namespace", "-n", help="Namespace for triage pods.")
+    ] = "ahmed",
+    redo: Annotated[bool, typer.Option(help="Triage runs that already have a result.")] = False,
+    text: Annotated[
+        bool, typer.Option(help="Triage the text classifiers' runs instead of the tabular ones.")
+    ] = False,
+) -> None:
+    """RQ2: walk every divergent run from the reference to the served answer, one stage at a
+    time, inside the image it was served from, and name the stage that causes it."""
+    from parity.triage import run as triage_run
+
+    if where not in ("auto", "docker", "pod"):
+        raise typer.BadParameter("--where must be auto, docker or pod")
+    ws = Workspace(workdir)
+    jobs = triage_run.select(ws, path, dataset, model, controls, text=text)
+    n_div = sum(not j.control for j in jobs)
+    console.print(f"{n_div} divergent runs and {len(jobs) - n_div} controls selected")
+
+    def log(message: str) -> None:
+        console.print(message, markup=False, highlight=False)
+
+    where_: triage_run.Where = where  # pyright: ignore[reportAssignmentType]
+    results = list(triage_run.run(ws, jobs, where_, namespace, skip_done=not redo, log=log))
+    console.print(f"{len(results)} runs triaged into {ws.root / 'triage'}")
+
+
 if __name__ == "__main__":
     app()
