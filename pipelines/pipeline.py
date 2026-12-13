@@ -41,9 +41,9 @@ from kfp import compiler, dsl, kubernetes
 from kfp.dsl import Artifact, Input, Markdown, Metrics, Model, Output
 
 REPOSITORY = "https://github.com/aabolfadl/parity"
-# The commit the components install (a tag once released). PARITY_REF picks another commit;
-# PARITY_PACKAGE replaces the pip requirement altogether (a local path, to test unpushed code).
-PINNED = "b45178dfc1d1bbc922bfa707694a106f63687562"
+# The release the components install. PARITY_REF picks another tag or a commit; PARITY_PACKAGE
+# replaces the pip requirement altogether (a local path, to test unpushed code).
+PINNED = "refs/tags/v0.1.0"
 REF = os.environ.get("PARITY_REF", PINNED)
 PARITY = os.environ.get("PARITY_PACKAGE", f"serving-parity @ {REPOSITORY}/archive/{REF}.tar.gz")
 BASE_IMAGE = "python:3.11-slim"  # the Python the KServe 0.17 servers run
