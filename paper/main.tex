@@ -373,7 +373,9 @@ categorical missing values, categorical codes, and operating points far from 0.5
 
 \paragraph*{The gate as a product}
 The gate's core install needs NumPy, pandas, pyarrow, pydantic, requests and typer (308\,MB against
-2.4\,GB for the full study). It runs three ways: \code{parity gate check}, which exits with status 1 on
+2.4\,GB for the full study). \code{parity gate bundle} writes a bundle from a table of golden rows,
+scored in process by an MLflow model or taken from a column of validated scores. The check runs
+three ways: \code{parity gate check}, which exits with status 1 on
 a failure; \code{parity gate image}, which gates every corpus model on a server image the way the
 charm's runtime runs it, for checking an image before an upgrade; and two Kubeflow Pipelines
 components (Fig.~\ref{fig:pipeline}). \code{fidelity\_gate} always succeeds and returns
@@ -849,6 +851,8 @@ rare-positive data, which we expect to solve by drawing the golden set around th
 parity, the corpus definition (OpenML identifiers, model revisions and content hashes; no data rows
 are redistributed), every results table, the Kubeflow Pipelines components and the scripts behind
 this paper's figures are at \url{https://github.com/aabolfadl/parity} under the Apache-2.0 licence.
+This paper describes release v0.1.0, which installs with \code{pip install serving-parity}; the
+components' YAML files are attached to the release.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
