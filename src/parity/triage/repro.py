@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from parity.compare import served_values
 from parity.serving import protocol
 from parity.serving.container import ServerContainer, ensure_image
 from parity.serving.paths import ServingPath
@@ -196,6 +197,11 @@ def make(
     sidecar = json.loads(served_json.read_text())
     triaged = json.loads((triage_dir / f"{model}.json").read_text())
     walk = pd.read_parquet(triage_dir / f"{model}.parquet")
+    if "deployment" not in walk.columns:
+        # A walk stops at the step that fails; what was served is in the run's own record.
+        served_frame = pd.read_parquet(served_json.with_suffix(".parquet")).set_index("row_id")
+        aligned = served_frame.loc[walk["row_id"]].reset_index()
+        walk = walk.assign(deployment=served_values(sidecar, aligned))
     rec = sidecar["record"]
     record = ws.read_index()[f"{rec['dataset']}/{rec['model']}"]
     if record.task != "tabular":
