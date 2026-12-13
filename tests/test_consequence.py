@@ -54,9 +54,7 @@ def test_the_sweep_judges_each_ratio_once_and_keeps_the_frozen_points() -> None:
         expected_outputs=1,
         cost_ratio=5.0,
     )
-    frame = pd.DataFrame(
-        {"row_id": np.arange(6), "ok": True, "status": 200, "out_0": served}
-    )
+    frame = pd.DataFrame({"row_id": np.arange(6), "ok": True, "status": 200, "out_0": served})
     report, rows = consequence.judge(bundle, {5.0: 0.4, 10.0: 0.2}, {"path": "p"}, frame)
     points = [(r["point"], r["cost_ratio"], r["frozen"], r["flips"]) for r in rows]
     assert points == [
