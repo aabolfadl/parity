@@ -450,5 +450,20 @@ def triage_cmd(
     console.print(f"{len(results)} runs triaged into {ws.root / 'triage'}")
 
 
+@app.command("triage-report")
+def triage_report_cmd(
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    out: Annotated[
+        Path, typer.Option("--out", "-o", help="Where the CSVs and tables.md go.")
+    ] = Path("results/rq2"),
+) -> None:
+    """Tabulate the walks `parity triage` stored: every divergence by cause, the controls, one
+    walk per cause, and the text classifiers."""
+    from parity.triage import report
+
+    path = report.write(Workspace(workdir), out)
+    console.print(f"Tables: [cyan]{path}[/]")
+
+
 if __name__ == "__main__":
     app()
