@@ -268,12 +268,38 @@ the stable rock, V1).
   1.5 pickles `multi_class='deprecated'`, which 1.4.1 doesn't know, so it takes the multinomial
   branch and returns `softmax([-d, d]) = sigmoid(2d)`; the served scores equal `sigmoid(2d)` to
   3e-16. Labels keep their sign, so `predict()` and decisions at 0.5 agree; every other threshold
-  flips. HistGradientBoosting can't be unpickled at all (`_RemainderColsList`).
+  flips. HistGradientBoosting can't be unpickled at all: in a pipeline, scikit-learn 1.4.1 doesn't
+  know 1.5's `_RemainderColsList`; on its own (the two all-numeric datasets, found by the W4 walks),
+  NumPy 1.26 can't read the NumPy 2 `Generator` every fitted model keeps (`_feature_subsample_rng`).
 - *Batch size in the model's own library.* LogisticRegression on dense inputs (credit-g,
   creditcard-fraud) scores batches of one or two rows differently from batches of eight or more
   (up to 18 ULP): scikit-learn does the same in process, and the served batch-1 scores equal the
   in-process batch-1 scores bit for bit. The cause is the BLAS kernel chosen for tiny matrices, not
   the server. Adult's pipeline produces a sparse matrix and is unaffected.
+
+**Results (W4).** 181 tabular runs and 6 text runs were walked, and every one is explained in process;
+none of the 40 faithful runs walked as controls shows a cause. The real divergences are the two
+already found in RQ1 (MLServer 1.5.0's environment, #879; V1 `null`), and a second reason
+HistGradientBoosting can't load on MLServer (NumPy 1.26 can't read NumPy 2's `Generator`). The
+rest are configuration (FP32, a `NaN` token, the MLflow runtime refusing FP32), the model
+library's own batch numerics, a forest's jitter and, for the transformers, the CPU, the torch
+version and padding (up to 1.3e-5 in logits, no label flipped). The tables are in
+[results/rq2/](../results/rq2/tables.md); each case's example walk ends with the `parity repro`
+command that reproduces it from one row.
+
+Three lessons for the method, each found by a walk that disagreed with itself and fixed before the
+results above:
+
+- *Build the server's model the way the server does.* The text walk first built huggingfaceserver's
+  model class by hand and missed `do_lower_case=True`, which `__main__` sets and which, for an
+  uncased tokenizer, also strips accents. Five SST-2 sentences with an accented letter then moved by
+  up to 1.49 logits and the walk blamed the runtime. The server step now imports the server's
+  `__main__` with the pod's own arguments and calls its `load_model()`.
+- *Run in the image's service environment.* A rock's Pebble layer sets `PYTHONPATH` (and, for
+  huggingfaceserver, `HF_HOME`); without it the server's own modules can't be imported.
+- *Score what the method returns.* MLServer's XGBoost and LightGBM runtimes answer `predict` with
+  labels; scoring the plain booster's probabilities there made a faithful control look divergent.
+  The controls exist to catch exactly this.
 
 ## 7. Consequence (RQ3)
 
@@ -353,6 +379,6 @@ confirmed by an in-process reproduction, not by a rate.
 | W1 | Corpus, reference path, noise floor | done |
 | W2 | Container harness; upstream images and rocks vs the reference; first tables; this document | done: [results/serving/](../results/serving/) |
 | W3 | InferenceService path on Charmed Kubeflow; MLServer, huggingfaceserver, gRPC, batch sizes; the full RQ1 matrix | done: [results/serving/](../results/serving/) |
-| W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | |
+| W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | done: [results/rq2/](../results/rq2/); issues and the UAT proposal drafted |
 | W5 | RQ3; RQ4 gate and fault injection | |
 | W6-W7 | Paper, v0.1, arXiv (28 December 2026) | |
