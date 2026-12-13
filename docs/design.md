@@ -204,20 +204,48 @@ separates "the rock differs from upstream" from "both differ from the reference"
 
 ## 6. Root causes (RQ2)
 
-For each divergence, change one stage at a time until it disappears. The stages, in the order they
-are tried:
+For each divergent run, `parity triage` recomputes the answer at every stage between the validated
+model and the served response, changing one thing per step, and compares each step bit for bit with
+the one before it:
 
-1. **Transport**: same request, decoded in process exactly as the server decodes it
-   (`np.array(instances)` for V1, `np.array(data, dtype=...)` for V2).
-2. **Image**: upstream vs rock on the same path.
-3. **Library version**: the reference's lock vs the image's `pip freeze`.
-4. **Datatype, method, batch size**: one level at a time.
-5. **Format conversion**: native artifact vs the exported one (LightGBM).
+| step | what changes | where it runs |
+|---|---|---|
+| machine | the reference procedure on the machine triage runs on (zero where the reference was built; a CPU effect on a cluster node) | host |
+| format | the file the runtime loads (the pickle, the exported booster) instead of MLflow's loader | host |
+| batch | the served batch size | host |
+| threads | the model's as-logged thread settings (a forest's pickled `n_jobs`) | host |
+| transport | the rows the server hands the model: each request body *as sent*, decoded by the server's own decoder inside the serving image, then scored on the host | image, then host |
+| environment | the same decoded rows scored inside the image (its libraries, its BLAS) | image |
+| server | the runtime's own model class, in process inside the image, on the request bodies | image |
+| deployment | what was served over HTTP (container, pod, Knative, Istio, the node) | recorded |
 
-The stage whose change removes the divergence is the cause. The output of each triage is the
-smallest reproduction (one model, one row, one request) and a classification against the design's
-table of stages. Each confirmed cause in Canonical's code, or in the upstream code it ships, becomes
-an issue with that reproduction (§11).
+The image is the one the run was served from, by digest: `docker run` for a container run, a pod on
+the cluster for an InferenceService. Inside it, a standard-library runner executes a list of
+operations with the image's own Python, after applying the environment the image's Pebble layers
+give the server's service (a rock's `PYTHONPATH`, `HF_HOME`), so modules resolve as they do when
+the server starts. Two single-change checks confirm the attribution the way §1 asks: *transport
+alone* (the decoded rows, everything else the reference's) and *environment alone* (the
+reference's float64 rows, scored inside the image).
+
+**Attribution.** The cause is the first step that fails; else the first step whose change flips a
+decision at an operating point; else the step that moves the most rows. A forest's steps are judged
+against its measured thread-jitter floor (§2.4). A run is *explained in process* when the server
+step returns what was served (rows and failures alike), so nothing between the model call and the
+client adds to it.
+
+**Failures are per request.** A server refuses a body, not a run: a V1 body holding a `NaN` token is
+refused while the rest are answered. The walk decodes and serves each body separately, fails that
+body's rows (NaN, never agreement, as in §5), and counts the rows each step fails as well as the rows
+it moves. A step that changes which rows fail is a contributor.
+
+**The smallest reproduction.** `parity repro` turns a triaged run into something a maintainer can run
+with only Docker and curl: the model files the server loaded, the one row the divergence moves most
+(a flipped decision first, then a row the cause step moves, then the largest difference), encoded
+exactly as the run encoded it, and a script that starts the image by digest with the runtime's
+arguments and environment. `--check` starts that server and compares the answer bit for bit with
+the value the run recorded; when one row doesn't reproduce it (an effect of the batch), the batch the
+row travelled in is used instead. Each confirmed cause in Canonical's code, or in the upstream code
+it ships, becomes an issue with such a reproduction (§11).
 
 **A worked case from W2.** adult/lr over V1 diverges on both images (365 of 5,000 scores move, by up
 to 0.126, and 10-11 decisions flip per operating point), while V2 FP64 doesn't. Stage 1 explains all
