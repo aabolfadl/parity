@@ -1,0 +1,86 @@
+name: Release
+
+# A v* tag builds the distributions, publishes them to PyPI (trusted publishing: no token is
+# stored; the pypi environment is the trusted publisher on pypi.org), and makes a GitHub release
+# with the distributions and the KFP component files. Run by hand, it only builds and checks.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check the distributions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: The tag matches parity.__version__
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/parity/__init__.py)
+          echo "tag $GITHUB_REF_NAME, package $version"
+          test "v$version" = "$GITHUB_REF_NAME"
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: The wheel installs on its own and runs
+        run: |
+          uv venv "$RUNNER_TEMP/check"
+          uv pip install --python "$RUNNER_TEMP/check" dist/*.whl
+          "$RUNNER_TEMP/check/bin/parity" --version
+          "$RUNNER_TEMP/check/bin/parity" gate check --help > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    name: Publish to PyPI
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/serving-parity/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github:
+    name: GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Release notes from the changelog
+        run: |
+          awk -v head="## ${GITHUB_REF_NAME#v} " \
+            'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create the release, or refresh its files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* pipelines/*.yaml --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* pipelines/*.yaml \
+              --title "parity $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          fi
