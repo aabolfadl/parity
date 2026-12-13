@@ -44,7 +44,7 @@ def test_lightgbm_asks_mlserver_for_the_boosters_own_output() -> None:
 
 def test_manifest_is_what_a_user_would_write() -> None:
     v1p = isvc.variants_for(_record("lr", "sklearn", "sklearnserver"), ["v1"])[0]
-    m = isvc.manifest(v1p, "ahmed", "s3://mlflow/parity/credit-g/lr/staged")
+    m = isvc.manifest(v1p, "kubeflow-user-example-com", "s3://mlflow/parity/credit-g/lr/staged")
     pred = m["spec"]["predictor"]
     assert m["metadata"]["annotations"] == {"sidecar.istio.io/inject": "false"}
     assert pred["serviceAccountName"] == "kserve-controller-s3"

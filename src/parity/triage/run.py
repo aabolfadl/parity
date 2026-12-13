@@ -108,7 +108,7 @@ def run(
     ws: Workspace,
     jobs: list[Job],
     where: Where = "auto",
-    namespace: str = "ahmed",
+    namespace: str = "kubeflow-user-example-com",
     skip_done: bool = True,
     log: Log = print,
     cpu: str = CPU_LIMIT,

@@ -299,7 +299,7 @@ def isvc_cmd(
     model: ModelOpt = None,
     namespace: Annotated[
         str, typer.Option("--namespace", "-n", help="A Kubeflow profile namespace.")
-    ] = "ahmed",
+    ] = "kubeflow-user-example-com",
     variant: Annotated[
         list[str] | None,
         typer.Option(
@@ -431,7 +431,7 @@ def triage_cmd(
     ] = "auto",
     namespace: Annotated[
         str, typer.Option("--namespace", "-n", help="Namespace for triage pods.")
-    ] = "ahmed",
+    ] = "kubeflow-user-example-com",
     redo: Annotated[bool, typer.Option(help="Triage runs that already have a result.")] = False,
     text: Annotated[
         bool, typer.Option(help="Triage the text classifiers' runs instead of the tabular ones.")
