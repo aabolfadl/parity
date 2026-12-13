@@ -5,8 +5,8 @@ recorded tabular run is judged by the gate itself (``bundles.served_report``), s
 are the ones a gate in front of that deployment would have printed:
 
   alerts   added, removed, and the churn of the alert list, (added + removed) / validated alerts:
-           the measure KONTOGRAPH reported for an ONNX export (12% of alerts from a mean score
-           shift of 7.4e-8)
+           the measure KONTOGRAPH reported for an ONNX export (12% of alerts changed by a mean
+           absolute score difference of 7.4e-8)
   cost     FP + r*FN on the golden labels, validated vs served, at the dataset's ratio r (5)
   ratio    the cost-optimal threshold depends on r, and r is an assumption for five of the six
            datasets (credit-g's comes from its documentation). The threshold is chosen again on
@@ -228,7 +228,7 @@ def fault(row: dict[str, Any]) -> str:
 
 # ---------------------------------------------------------------------------- tables
 
-KONTOGRAPH = {"mean_shift": 7.4e-8, "decisions": 0.0026, "alerts": 0.12}
+KONTOGRAPH = {"mae": 7.4e-8, "decisions": 0.0026, "alerts": 0.12}
 RUN_KEY = ["path", "dataset", "model"]
 
 
@@ -322,8 +322,9 @@ def ratio_sweep(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def kontograph(frame: pd.DataFrame, dataset: str = "creditcard-fraud") -> pd.DataFrame:
-    """The KONTOGRAPH measurement on public data: mean score shift, share of decisions changed and
-    share of alerts changed, at the alert budget, for each fault that changes a fraud alert."""
+    """The KONTOGRAPH measurement on public data: mean absolute score difference (the statistic
+    KONTOGRAPH reported), mean score shift, share of decisions changed and share of alerts
+    changed, at the alert budget, for each fault that changes a fraud alert."""
     f = _with_derived(frame)
     f = _where(
         f,
@@ -338,7 +339,8 @@ def kontograph(frame: pd.DataFrame, dataset: str = "creditcard-fraud") -> pd.Dat
         {
             "deployment": "KONTOGRAPH: ONNX export of an AML model (their data)",
             "runs": "",
-            "mean score shift": f"{KONTOGRAPH['mean_shift']:.1e}",
+            "mean abs. score difference": f"{KONTOGRAPH['mae']:.1e}",
+            "mean score shift": "",
             "decisions changed": f"{KONTOGRAPH['decisions']:.3%}",
             "alerts changed": _share(KONTOGRAPH["alerts"]),
         }
@@ -353,6 +355,7 @@ def kontograph(frame: pd.DataFrame, dataset: str = "creditcard-fraud") -> pd.Dat
                 {
                     "deployment": f"{model}: {FAULTS[name]}",
                     "runs": str(len(g)),
+                    "mean abs. score difference": f"{float(np.median(_values(g, 'mae'))):.1e}",
                     "mean score shift": f"{float(np.median(_values(g, 'mean_shift'))):+.1e}",
                     "decisions changed": f"{float(np.median(_values(g, 'changed'))) / rows:.3%}",
                     "alerts changed": _share(float(np.median(_values(g, "alert_churn")))),

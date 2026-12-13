@@ -48,12 +48,12 @@ The cost-optimal threshold chosen again on the calibration split for each ratio 
 
 Runs that answered every row and changed at least one alert. Medians over runs.
 
-| deployment | runs | mean score shift | decisions changed | alerts changed |
-|---|---|---|---|---|
-| KONTOGRAPH: ONNX export of an AML model (their data) |  | 7.4e-08 | 0.260% | 12.0% |
-| hgb: labels instead of scores (the server's default predict) | 18 | -1.3e-04 | 0.021% | 13.6% |
-| lr: labels instead of scores (the server's default predict) | 21 | -5.6e-04 | 0.063% | 35.0% |
-| rf: labels instead of scores (the server's default predict) | 21 | -2.9e-04 | 0.025% | 14.9% |
-| lgbm: labels instead of scores (the server's default predict) | 1 | -9.0e-05 | 0.032% | 19.1% |
-| xgb: labels instead of scores (the server's default predict) | 3 | -2.7e-05 | 0.026% | 16.0% |
-| lr: MLServer 1.5.0 (scikit-learn 1.4.1) serves the model | 2 | -4.9e-04 | 0.028% | 15.5% |
+| deployment | runs | mean abs. score difference | mean score shift | decisions changed | alerts changed |
+|---|---|---|---|---|---|
+| KONTOGRAPH: ONNX export of an AML model (their data) |  | 7.4e-08 |  | 0.260% | 12.0% |
+| hgb: labels instead of scores (the server's default predict) | 18 | 2.0e-04 | -1.3e-04 | 0.021% | 13.6% |
+| lr: labels instead of scores (the server's default predict) | 21 | 7.2e-04 | -5.6e-04 | 0.063% | 35.0% |
+| rf: labels instead of scores (the server's default predict) | 21 | 6.0e-04 | -2.9e-04 | 0.025% | 14.9% |
+| lgbm: labels instead of scores (the server's default predict) | 1 | 1.4e-04 | -9.0e-05 | 0.032% | 19.1% |
+| xgb: labels instead of scores (the server's default predict) | 3 | 9.4e-05 | -2.7e-05 | 0.026% | 16.0% |
+| lr: MLServer 1.5.0 (scikit-learn 1.4.1) serves the model | 2 | 5.6e-04 | -4.9e-04 | 0.028% | 15.5% |

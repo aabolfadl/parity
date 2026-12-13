@@ -389,8 +389,8 @@ every run judged at each ([tables](results/rq3/tables.md), `parity consequence`)
   MLServer's logistic regression changes none at 0.5 and 5,178 at the cost threshold, 13,900 at
   r = 20. A smoke test at 0.5 sees nothing in either case.
 - **A small score shift, a large alert change: KONTOGRAPH, reproduced on public data.** On
-  creditcard-fraud, labels move the mean HGB score by 1.3e-4 and change 13.6% of the alerts at
-  the budget (KONTOGRAPH: 7.4e-8 and 12%); MLServer's LR moves it by 4.9e-4 and changes 15.5%.
+  creditcard-fraud, labels move HGB scores by a mean absolute 2.0e-4 and change 13.6% of the
+  alerts at the budget (KONTOGRAPH: 7.4e-8 and 12%); MLServer's LR, 5.6e-4 and 15.5%.
 - **Not every difference matters.** An FP32 tensor moves scores in 206 runs and changes no
   decision at any threshold or ratio; the forests' thread jitter changes none either.
 - **A refusal is a silent miss for a client that fails open.** The NaN token and MLflow's FP32

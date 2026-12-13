@@ -56,8 +56,8 @@ and leaks the label.
   in *fairness* research; parity uses it as a familiar input distribution, not to make
   fairness claims.)
 - **creditcard-fraud**: 0.17% positives and alert-budget decisions. This is the public stand-in
-  for KONTOGRAPH's anti-money-laundering setting, where an ONNX export that moved the mean score
-  by 7.4e-8 changed 12% of alerts. Its 28 PCA components are continuous floats with full
+  for KONTOGRAPH's anti-money-laundering setting, where an ONNX export with a mean absolute score
+  difference of 7.4e-8 changed 12% of alerts. Its 28 PCA components are continuous floats with full
   mantissas: the inputs most exposed to float32 casts. Its golden set is the whole test split
   (56,962 rows, ~98 frauds), so the alert-budget analysis has enough positives.
 

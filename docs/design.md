@@ -33,8 +33,8 @@ ablation: change one at a time and see whether the divergence follows.
 
 **RQ3 Consequence.** At realistic operating points (a fixed threshold, the cost-optimal
 threshold, a top-*k* alert budget), how many decisions flip, and how do alert volume and cost
-change? On public data, this replicates the measurement in KONTOGRAPH, where an ONNX export that
-moved the mean score by 7.4e-8 changed 0.26% of decisions and 12% of alerts.
+change? On public data, this replicates the measurement in KONTOGRAPH, where an ONNX export with
+a mean absolute score difference of 7.4e-8 changed 0.26% of decisions and 12% of alerts.
 
 **RQ4 The gate.** Inject serving faults: every configuration factor below, plus version skew,
 permuted features and a changed truncation length. How many does a decision-level gate catch,
@@ -331,10 +331,10 @@ what it serves.
   boundary exactly and changes 5,178 decisions at the cost threshold. Its consequence grows with
   r: 362 at r = 1, 13,900 at r = 20. A fault's cost is a property of the fault *and* the threshold,
   so a check at 0.5 is not a check.
-- *KONTOGRAPH on public data.* On creditcard-fraud at the alert budget, labels move the mean HGB
-  score by 1.3e-4 and change 13.6% of the alerts (0.021% of the decisions); MLServer's LR moves it
-  by 4.9e-4 and changes 15.5%. KONTOGRAPH's ONNX export: 7.4e-8, 12% and 0.26%. The shape is the
-  same: on rare-positive data the mean is set by the negatives, and the alerts sit in the tail.
+- *KONTOGRAPH on public data.* On creditcard-fraud at the alert budget, labels move HGB scores by
+  a mean absolute 2.0e-4 and change 13.6% of the alerts (0.021% of the decisions); MLServer's LR,
+  5.6e-4 and 15.5%. KONTOGRAPH's ONNX export: 7.4e-8, 12% and 0.26%. The shape is the same: on
+  rare-positive data the mean is set by the negatives, and the alerts sit in the tail.
 - *Harmless differences exist.* FP32 tensors move scores in 206 runs and change no decision at any
   threshold or ratio. Forest jitter changes none either. A decision-level check passes them; an
   exact score check does not (§8).
