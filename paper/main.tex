@@ -1,0 +1,856 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\usepackage{listings}
+\usepackage[hyphens]{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\RQ}[1]{\textbf{RQ#1}}
+\definecolor{ink}{HTML}{191919}
+\definecolor{muted}{HTML}{666666}
+\definecolor{boxblue}{HTML}{257DE0}
+\definecolor{boxorange}{HTML}{F47230}
+
+\lstset{basicstyle=\ttfamily\scriptsize, columns=fullflexible, keepspaces=true,
+  frame=tb, framerule=0.4pt, aboveskip=4pt, belowskip=4pt, xleftmargin=2pt}
+
+\begin{document}
+
+\title{Is the Model You Serve the Model You Validated?\\
+Decision-Level Differential Testing of Model Serving on Kubeflow}
+
+\author{\IEEEauthorblockN{Ahmed Abolfadl}
+\IEEEauthorblockA{\textit{Faculty of Media Engineering and Technology} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt \\
+ahmed.abuelfadel@student.guc.edu.eg}}
+
+\maketitle
+
+\begin{abstract}
+A machine learning model is usually validated in one place and served in another. Its metrics and
+thresholds are computed in process, by the libraries it was trained with; in production, a model
+server loads the same artifact inside a container image and receives its inputs over a wire
+protocol. Teams check that the server answers, but rarely that it makes the decisions that were
+validated. We present parity, which replays a model's validation rows through every path the model
+can take to production, compares served and validated scores decision by decision at the model's
+operating points, attributes every difference to one stage by recomputing the answer step by step
+inside the serving image, and ships the comparison as a Kubeflow Pipelines promotion gate. On
+Charmed Kubeflow 1.11 with KServe 0.17 (32 models, 1,150 served runs, 12.9 million served rows),
+Canonical's rebuilt model servers return the same outputs as KServe's upstream images on all 5.48
+million rows compared directly, apart from a random forest's thread jitter. Every divergence is
+explained in process, and three are defects that we reported upstream. Their consequence depends on
+the operating point: declaring \code{protocolVersion: v2} moves scikit-learn models to an MLServer
+image with an older scikit-learn, which changes no decision at 0.5 but 2,589 at the cost-optimal
+thresholds of six datasets. On 1,096 fault instances the gate caught all 564 that change a decision,
+with no false alarm; smoke tests caught 16\%, schema checks 82\% and mean-error tolerances 84--99\%,
+and an exact score match raised false alarms on 22\% of the harmless instances. On Charmed Kubeflow,
+the gate blocked two of three deployments of one model, neither of which changed a decision at 0.5.
+\end{abstract}
+
+\begin{IEEEkeywords}
+differential testing, model serving, MLOps, KServe, Kubeflow, training--serving skew,
+floating point, decision thresholds
+\end{IEEEkeywords}
+
+% ==================================================================================================
+\section{Introduction}
+
+On Kubeflow, as on most machine learning platforms, a model is validated in one place and served
+in another. Its metrics, its decision thresholds and its sign-off are computed in a notebook or a
+pipeline step, with the model loaded in process, in 64-bit floating point, by the libraries it was
+trained with. In production the same artifact is loaded by a model server inside a container image,
+behind a wire protocol, and receives its inputs as JSON or typed tensors, in batches. Between the two
+sit different builds of the numerical libraries, another operating system and Python, encodings of
+floats and of missing values, an output method chosen by the server's configuration, and batch
+sizes that change the order of floating-point sums. Any of them can change a score. A changed score
+matters when it crosses a threshold, because the threshold turns the score into a decision: a loan
+declined, a transaction flagged, a customer called.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/scatter.pdf}
+\caption{One model, validated in process and served by MLServer 1.5.0 after a
+\code{protocolVersion:~v2} declaration (Adult, logistic regression, 5,000 golden rows). Every
+served score is $\sigma(2d)$ instead of $\sigma(d)$, so all rows move, but none crosses 0.5: a
+smoke test and a label check pass. Below 0.5 the served scores shrink, and 780 validated alerts are
+lost at the cost-optimal and alert-budget thresholds.}
+\label{fig:scatter}
+\end{figure}
+
+The checks teams run after a deployment rarely look at decisions. A smoke test confirms that the
+endpoint answers, schema validation that the response has the expected shape, and at best a
+tolerance bounds the mean difference between served and validated scores. Our earlier work gave an
+example of why the mean is the wrong statistic~\cite{kontograph}: exporting an anti-money-laundering
+ensemble to ONNX changed its scores by a mean absolute $7.4\times10^{-8}$, yet changed 0.26\% of its
+decisions and raised the alert volume by 12\%, because 32-bit accumulation moved scores across a
+cost-optimal threshold of $3.98\times10^{-4}$. We concluded that a serving-format conversion must be
+treated as a model change until it is measured.
+
+This paper measures it across the serving stack of one Kubeflow distribution. Charmed
+Kubeflow~\cite{ckf}, Canonical's distribution, serves models with KServe~\cite{kserve} and rebuilds
+KServe's model servers as its own container images, called \emph{rocks}~\cite{kserverocks}. That raises
+a question a platform team has to answer for its users: do the rebuilt images serve the same
+decisions as upstream's, and does either serve the decisions that were validated?
+
+We present \textbf{parity}, a decision-level differential tester for model serving. It replays a
+model's validation rows (its \emph{golden set}) through every path the model can take to
+production: KServe's upstream images and Canonical's rocks, run the way the platform runs them; the
+V1 and V2 protocols over REST and gRPC; several batch sizes; bare containers and InferenceServices
+on a live cluster. It compares every served score with the validated one at three operating points,
+separates differences caused by the serving implementation from those caused by configuration,
+attributes each difference to one stage by recomputing the answer inside the serving image, and
+prices it in decisions, alerts and cost. Finally, it ships the comparison as a Kubeflow
+Pipelines~\cite{kfp} gate that stops a model from being promoted when its served decisions differ
+from its validated ones. Fig.~\ref{fig:scatter} shows the kind of fault it is built to catch.
+
+
+We ask four research questions:
+
+\begin{itemize}
+\item[\RQ{1}] \emph{Prevalence.} How often do served outputs differ from the in-process reference,
+at score level and at decision level, across the serving configurations Charmed Kubeflow offers?
+\item[\RQ{2}] \emph{Root causes.} Which stage between the validated model and the served response
+explains each difference?
+\item[\RQ{3}] \emph{Consequence.} At realistic operating points, how many decisions change, and how
+do alert volume and cost change?
+\item[\RQ{4}] \emph{The gate.} How many serving faults does a decision-level gate catch, compared
+with the checks teams usually run, and how large a golden set does it need?
+\end{itemize}
+
+\noindent Our contributions are:
+\begin{enumerate}
+\item A method for decision-level differential testing of model serving: two tiers of divergence,
+a measured noise floor for nondeterministic models, and a stage-by-stage triage that explains each
+divergence inside the serving image (Section~\ref{sec:method}).
+\item A measurement of Charmed Kubeflow 1.11 with KServe 0.17: 32 models, 1,150 served runs, 12.9
+million served rows. All 187 divergent runs are explained; three causes are defects, reported
+upstream with one-row reproductions (Sections~\ref{sec:rq1}, \ref{sec:rq2} and~\ref{sec:upstream}).
+\item Evidence that a serving fault's consequence is set by the operating point more than by the
+size of the score change, including the KONTOGRAPH effect on a public fraud dataset
+(Section~\ref{sec:rq3}).
+\item A promotion gate for Kubeflow Pipelines, evaluated on 1,096 fault instances against the
+checks teams usually run, with an analysis of the golden-set size it needs
+(Sections~\ref{sec:impl} and~\ref{sec:rq4}).
+\item The tool, the corpus definition, all results and the code that produces every table in this
+paper, under the Apache-2.0 licence.
+\end{enumerate}
+
+% ==================================================================================================
+\section{Background}
+\label{sec:background}
+
+\paragraph*{Serving on KServe}
+An InferenceService declares a model by its format (\code{sklearn}, \code{xgboost},
+\code{lightgbm}, \code{huggingface}, \code{mlflow}) and its storage location. Unless a runtime is
+named, KServe chooses among the ServingRuntimes that support the format and the requested protocol,
+preferring the highest priority. A runtime is a model-server image: KServe's \code{sklearnserver},
+\code{xgbserver}, \code{lgbserver} and \code{huggingfaceserver}, or Seldon's MLServer~\cite{mlserver}.
+There are two data planes. V1 posts JSON \code{instances} to \code{:predict}, and the server builds
+its input array from whatever types the JSON parser produced. V2, the Open Inference
+Protocol~\cite{oip}, sends named tensors with explicit datatypes (\code{FP64}, \code{FP32}, \ldots)
+over REST or gRPC. JSON has no NaN~\cite{rfc8259}, so a missing value travels as \code{null} or as a
+non-standard \code{NaN} token. For scikit-learn models, \code{sklearnserver} returns
+\code{predict()}, a label, unless the runtime sets \code{PREDICT\_PROBA=true}.
+
+\paragraph*{Charmed Kubeflow and its rocks}
+Charmed Kubeflow deploys Kubeflow with Juju charms. Its \code{kserve-controller} charm installs
+KServe and a set of ClusterServingRuntimes, most of whose images are Canonical's rocks: OCI images
+built from KServe's sources on Ubuntu, with Pebble as the entrypoint. Version 1.11 serves KServe 0.17. Its
+\code{sklearnserver} rock runs Ubuntu 22.04 and Python 3.11.0rc1 where the upstream image runs
+Debian 12 and Python 3.11.15, with the same NumPy, SciPy, OpenBLAS and model libraries. For
+\code{protocolVersion: v2} and for \code{modelFormat: mlflow}, the highest-priority runtime is
+\code{kserve-mlserver}, which runs the upstream \code{seldonio/mlserver:1.5.0} image.
+
+\paragraph*{Scores, thresholds and floating point}
+A binary classifier's decision is $s \ge t$ for a score $s$ and a threshold $t$. Three thresholds
+matter in practice: 0.5, which \code{predict()} applies; the cost-optimal threshold that minimises
+$\mathit{FP} + r\cdot\mathit{FN}$ when a missed positive costs $r$ false alarms; and an alert budget
+that flags the $k$ highest scores. On imbalanced data the last two sit far from 0.5, where scores
+are dense, so small changes cross them. Floating-point addition is not
+associative~\cite{goldberg,higham}: a BLAS library picks kernels by matrix shape, so batch size
+changes the order of a sum~\cite{batchinvariance}, and so do threads that finish in different
+orders. A served score can therefore differ from the validated one with nothing wrong. Whether the
+difference matters depends on the threshold.
+
+% ==================================================================================================
+\section{Method}
+\label{sec:method}
+
+\subsection{The reference}
+The reference is the logged MLflow~\cite{mlflow} artifact reloaded in process and scored on the
+whole golden set in one call. Its environment is pinned to the library versions inside the KServe
+0.17 servers (scikit-learn 1.5.2, XGBoost 2.1.4, LightGBM 4.6.0, NumPy 2.2.4) and to MLflow 3.15.1,
+so version skew is a controlled factor rather than background noise. For every row the reference
+records the positive-class probability, the model's own \code{predict()} label, and its decision at
+three operating points chosen on a separate calibration split and then frozen: \emph{fixed} (0.5),
+\emph{cost} (minimising $\mathit{FP}+r\cdot\mathit{FN}$ with $r=5$, published for credit-g and
+assumed elsewhere), and \emph{budget} (the $k$-th highest calibration score, with $k$ set by the
+training prevalence). Served scores are judged against the same frozen numbers, so a decision
+difference is always caused by the score.
+
+\subsection{Serving paths}
+A serving path is everything between the artifact and the returned number. On the \emph{container
+path}, each server image runs the way the \code{kserve-controller} charm's ServingRuntime runs the
+pod: the image's own entrypoint, the runtime's arguments (\code{--nthread=1} for XGBoost and
+LightGBM), the MLflow artifact directory read-only at \code{/mnt/models}, one CPU, 2\,GiB and the
+image's non-root user. Each server comes in three builds: KServe's upstream image, the rock on the
+operator's main branch, and the rock Charmed Kubeflow 1.11 deploys. On the \emph{InferenceService
+path}, each model is uploaded to the profile's object store and declared on a Charmed Kubeflow 1.11
+cluster the way its acceptance tests declare one, with no runtime named, so KServe chooses as it
+does for a user. Each tabular model is declared three ways (the default protocol,
+\code{protocolVersion: v2}, \code{modelFormat: mlflow}); the text models go to
+\code{huggingfaceserver}. Requests enter at Knative's cluster-local gateway.
+
+The factors are the image, the declaration, the protocol (V1, V2 REST, V2 gRPC), the V2 datatype
+(\code{FP64}, \code{FP32}), the encoding of a missing value (\code{null}, the \code{NaN} token), the
+output method (\code{predict\_proba}, \code{predict}) and the batch size (32 and 1; 1, 8 and 32 for
+text). The client writes floats in their shortest round-tripping form, so a float64 arrives bit for
+bit.
+
+\subsection{The comparator}
+Each served run is compared with the reference row by row: rows bit-identical, the largest
+distance in units in the last place (ULP) in the served precision, the largest absolute difference,
+and, at each operating point, the decisions changed, split into alerts added and lost, with a Wilson
+95\% interval~\cite{wilson}. A refused row counts as a failure, never as agreement.
+
+\emph{Two tiers.} A run is in the \emph{implementation} tier when its request is faithful: scores
+requested, float64 inputs, missing values as \code{null}. A difference there means that the image,
+its libraries, the server's decoding or the transport changed the answer. Otherwise it is in the
+\emph{configuration} tier: the server's default output method, a tensor declared \code{FP32}, or a
+\code{NaN} token, all choices a deployment or a client makes. \RQ{1}'s headline counts only the
+implementation tier.
+
+\emph{Noise floor.} scikit-learn's random forest adds per-tree probabilities from several threads in
+the order they finish, so with its pickled thread setting a few rows move by 1--3 ULP between
+identical calls. We measure each forest's floor over 50 in-process calls (5 calls saw at most 2 ULP,
+and a served forest then showed 3). Every other model in the corpus is bit-for-bit repeatable. A
+run \emph{diverges} if any decision changes, any row is refused, or any score differs by more than
+the model's floor.
+
+\subsection{Root-cause triage}
+For each divergent run, triage recomputes the answer at every stage between the validated model and
+the served response, changing one thing per step and comparing each step bit for bit with the one
+before (Table~\ref{tab:steps}). The steps that need the serving image run inside it, by digest
+(\code{docker run} on a workstation, a pod on the cluster for an InferenceService), with the
+environment the image's Pebble layers give the server. The cause is the first step that fails, else
+the first that changes a decision, else the one that moves the most rows. A run is \emph{explained
+in process} when the server step returns exactly what was served, so HTTP, the pod, Knative and
+Istio add nothing. Triage is delta debugging~\cite{ddmin} over stages rather than inputs, and faithful
+runs are walked the same way as controls. A final command turns a triaged run into the smallest
+reproduction a maintainer can run with Docker and curl: the model files, the one row the divergence
+moves most, encoded as it was sent, and a script that starts the image by digest. It confirms the
+answer bit for bit.
+
+\begin{table}[t]
+\caption{Triage steps: one change per step, compared bit for bit with the previous one}
+\label{tab:steps}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lp{5.0cm}l@{}}
+\toprule
+Step & What changes & Runs in \\
+\midrule
+machine & the reference procedure on the triage host & host \\
+format & the file the runtime loads, not MLflow's loader & host \\
+batch & the served batch size & host \\
+threads & the model's as-logged thread settings & host \\
+transport & the rows the server's own decoder builds from each request body as sent & image, host \\
+environment & those rows scored with the image's libraries & image \\
+server & the runtime's own model class, on the request bodies & image \\
+deployment & what was served over HTTP & recorded \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Consequence}
+Every recorded run is judged at each operating point: decisions changed on answered rows, rows
+refused (a refused row raises no alert, as for a client that fails open), alerts added and lost,
+\emph{alert churn} (added plus lost over validated alerts, the measure KONTOGRAPH reported) and
+the cost $\mathit{FP}+r\cdot\mathit{FN}$ on the golden labels. Because $r$ is assumed for five of
+the six datasets, the cost-optimal threshold is chosen again on the calibration split for
+$r \in \{1, 2, 5, 10, 20\}$, and every run is judged at each. The calibration split is rebuilt from
+the pinned data and must reproduce the frozen thresholds exactly before it is used; it does for all
+30 tabular models. Runs are grouped by the fault a team would name (first match wins): the runtime
+cannot load the model; the server refuses requests; labels instead of scores; MLServer's older
+scikit-learn; V1 \code{null} into an imputer; an \code{FP32} tensor; one row per request; no fault.
+
+\subsection{The gate and its baselines}
+\label{sec:gate}
+A \emph{gate bundle} holds what the check needs from validation time and nothing else: the golden
+rows (ids, features, labels when known), the validated scores, the frozen thresholds, the cost
+ratio, the positive class's column and the number of outputs a faithful answer has. The gate replays
+the golden set through the endpoint and \textbf{passes only if every row is answered and every
+decision equals the validated one at every operating point}. A tolerance in changed or refused rows
+is available and off by default. The gate never loads the model, so it runs without the model's
+libraries.
+
+We compare it with the checks teams usually run, each applied to the same replay: a \emph{smoke}
+test (the first golden row is answered); \emph{schema} validation (every row returns the expected
+number of finite outputs); a mean absolute error (\emph{MAE}) tolerance $\tau\in\{10^{-2},
+10^{-3},10^{-4}\}$ (every row answered and the mean $|\Delta s|\le\tau$); and an \emph{exact} score
+match. A check \emph{catches} a fault instance when it fails it. An instance is \emph{harmful} when
+some golden row would not get its validated decision (a changed decision or a refused row);
+failing a harmless instance is a false alarm.
+
+On its own golden set the gate catches every harmful instance by construction, so the open question
+is how large the golden set must be. If an instance changes $F$ of the $N$ rows it could be tested
+on, a uniform golden set of $m$ rows contains a changed row with probability
+\begin{equation}
+P_{\text{detect}}(m) = 1 - \binom{N-F}{m}\Big/\binom{N}{m},
+\label{eq:detect}
+\end{equation}
+which we compute exactly with log-gamma functions.
+
+\emph{Fault instances.} Every recorded run of \RQ{1} at batch size 32 on the whole golden set is an
+instance of its fault class; the faithful runs are the harmless controls. Two classes are injected
+through the 0.17.0 servers for every tabular model: \emph{permuted}, the two most correlated numeric
+features swapped in the request (chosen from the data, not from the outcome: the mix-up a score
+check is least likely to see), and \emph{stale}, the same model family retrained with another seed
+on 90\% of the training rows and deployed in place of the validated model. Both resemble mutation
+operators~\cite{demillo,jiaharman} applied to the serving layer.
+
+% ==================================================================================================
+\section{Implementation}
+\label{sec:impl}
+
+parity is a Python package with a command-line interface (about 9,300 lines, plus 2,000 lines of
+tests). Its commands build and pin the corpus, record the reference, serve every model on every
+container path, declare InferenceServices on a cluster, compare, triage, reproduce, price, inject
+faults and gate. Every number traces to the software that produced it. With every reference record
+it stores package versions, BLAS and OpenMP thread pools, the CPU model and the git commit; with
+every served run, the image digest, the exact \code{docker run} command, the SHA-256 of the staged
+model files, and a probe of the image listing every installed distribution, NumPy's BLAS, the
+operating system and, for a rock, the hash of its package manifest. The corpus is pinned by content
+hash, and a rebuild that does not reproduce it fails. Continuous integration rebuilds one dataset
+from OpenML, serves it from the upstream image and the rock, and requires every faithful request to
+come back bit-identical.
+
+\begin{table*}[t]
+\caption{The corpus: six tabular datasets $\times$ five model families, and two text classifiers}
+\label{tab:corpus}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrlrrp{5.2cm}@{}}
+\toprule
+Dataset & Rows & Features (cat.) & Missing values & Positives & Golden & Why it is in the corpus \\
+\midrule
+credit-g~\cite{germancredit} & 1,000 & 20 (13) & none & 30.0\% & 200 & the only published cost matrix ($r=5$) \\
+bank-marketing~\cite{bankmarketing} & 45,211 & 13 (8) & none & 11.7\% & 5,000 & a contact budget; mixed types \\
+credit-default~\cite{creditdefault} & 30,000 & 23 (3) & none & 22.1\% & 5,000 & integer amounts: a control for float32 casts \\
+give-me-some-credit~\cite{givemesomecredit} & 150,000 & 10 (0) & 19.8\% of rows, numeric & 6.7\% & 5,000 & continuous ratios; numeric NaN over JSON \\
+adult~\cite{adult} & 48,842 & 14 (8) & 7.4\% of rows, categorical & 23.9\% & 5,000 & the reference dataset; categorical NaN \\
+creditcard-fraud~\cite{creditcardfraud} & 284,807 & 29 (0) & none & 0.17\% & 56,962 & rare positives, alert budgets (KONTOGRAPH's setting) \\
+\midrule
+SST-2~\cite{sst2} & & text & & & 872 & DistilBERT~\cite{distilbert}, the example KServe's documentation uses \\
+MNLI~\cite{mnli} & & sentence pairs & & & 1,000 & a DeBERTa-v3~\cite{debertav3} cross-encoder \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph*{Corpus}
+Table~\ref{tab:corpus} lists the corpus. The six tabular datasets come from OpenML~\cite{openml}, in
+the versions curated by TabArena~\cite{tabarena} where it has one; all appear in TabArena or in
+Grinsztajn et al.'s benchmark~\cite{grinsztajn}, or are the field's reference for their task. Each is
+fitted with the five families that have a KServe server: logistic regression, random forest and
+HistGradientBoosting from scikit-learn~\cite{sklearn}, XGBoost~\cite{xgboost} and
+LightGBM~\cite{lightgbm}, with library defaults and fixed seeds. Golden sets are test rows never seen
+in training or threshold selection, pinned by hash. Between them the datasets cover every input
+property we expected could cause a divergence: full-mantissa floats, an integer control, numeric and
+categorical missing values, categorical codes, and operating points far from 0.5.
+
+\paragraph*{The gate as a product}
+The gate's core install needs NumPy, pandas, pyarrow, pydantic, requests and typer (308\,MB against
+2.4\,GB for the full study). It runs three ways: \code{parity gate check}, which exits with status 1 on
+a failure; \code{parity gate image}, which gates every corpus model on a server image the way the
+charm's runtime runs it, for checking an image before an upgrade; and two Kubeflow Pipelines
+components (Fig.~\ref{fig:pipeline}). \code{fidelity\_gate} always succeeds and returns
+\code{passed}, a Markdown report and metrics, because Kubeflow Pipelines keeps no artifacts from a
+failed step and the report matters most when the gate fails. \code{require\_fidelity} then fails the
+run, and promotion runs after it:
+
+\begin{lstlisting}[language=Python]
+gate = fidelity_gate(bundle=trained.outputs["bundle"],
+    url=deployed.outputs["url"],
+    host=deployed.outputs["host"], model_name=name,
+    outputs=deployed.outputs["outputs"])
+ok = require_fidelity(passed=gate.outputs["passed"],
+    summary=gate.outputs["summary"])
+promote(run_id=trained.outputs["run_id"],
+    registered_model_name=name,
+    alias="production").after(ok)
+\end{lstlisting}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=3mm and 3mm,
+  stage/.style={draw=muted, rounded corners=2pt, align=center, minimum height=8.5mm,
+    text width=19.5mm, inner sep=1.5pt, line width=0.5pt},
+  keystage/.style={stage, draw=boxblue, line width=0.9pt},
+  arr/.style={-{Latex[length=1.6mm]}, line width=0.5pt, draw=ink},
+  note/.style={font=\scriptsize, text=muted, align=center}]
+\node[stage] (train) {train and\\validate};
+\node[stage, right=of train] (deploy) {deploy\\InferenceService};
+\node[keystage, right=of deploy] (gate) {\textbf{fidelity\_gate}};
+\node[keystage, below=8mm of gate] (req) {\textbf{require\_}\\\textbf{fidelity}};
+\node[stage, left=of req] (promote) {promote\\\code{@production}};
+\draw[arr] (train) -- (deploy);
+\draw[arr] (deploy) -- (gate);
+\draw[arr] (gate) -- node[right, note] {passed} (req);
+\draw[arr] (req) -- (promote);
+\node[note, below=1mm of train, text width=19mm] {model and gate bundle to MLflow};
+\node[note, below=1mm of deploy, text width=19mm] {URL, host, outputs};
+\node[note, above=0.5mm of gate] {report, metrics};
+\node[note, below=1mm of req, text width=24mm] {fails the run if not passed};
+\end{tikzpicture}
+\caption{The \code{gated\_deploy} pipeline. The gate step replays the bundle's golden rows through
+the new InferenceService and always succeeds, so its report survives; the next step blocks
+promotion.}
+\label{fig:pipeline}
+\end{figure}
+
+% ==================================================================================================
+\section{Evaluation}
+\label{sec:eval}
+
+The container path ran on a laptop (Intel Core i7-8550U). The InferenceService path ran on Charmed
+Kubeflow 1.11 with KServe 0.17 on a single-node Canonical Kubernetes 1.32 cluster, on an 8-vCPU,
+32\,GB cloud virtual machine. Images are identified by digest in the repository.
+
+\subsection{RQ1: Prevalence}
+\label{sec:rq1}
+
+\textbf{Faithful requests come back identical, except where the server's environment differs from
+the model's or a \code{null} reaches an imputer.} parity recorded 1,150 served runs with 12.9
+million served rows. Table~\ref{tab:rq1} shows the implementation tier at batch size 32 on the whole
+golden set: of 324 runs, 271 are bit-identical to the reference on every row (83.6\%; Wilson 95\%
+interval 79.2--87.3\%), 37 differ within the forest's own thread jitter, and 16 diverge or fail.
+
+\begin{table}[t]
+\caption{RQ1, implementation tier: faithful requests at batch size 32 on the whole golden set.
+Each cell counts runs over datasets and wires}
+\label{tab:rq1}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Served by & LR & RF & HGB & XGB & LGBM \\
+\midrule
+container, upstream & 17 + \textbf{1d} & 9 + 9j & 18 & 18 & 18 \\
+container, rock (main) & 17 + \textbf{1d} & 9 + 9j & 18 & 18 & 18 \\
+container, rock (CKF 1.11) & 17 + \textbf{1d} & 7 + 11j & 18 & -- & -- \\
+InferenceService, default & 11 + \textbf{1d} & 7 + 5j & 12 & 12 & 12 \\
+InferenceService, v2 (MLServer) & \textbf{6d} & 3 + 3j & \textbf{6f} & 6 & 6 \\
+\bottomrule
+\multicolumn{6}{@{}p{0.95\columnwidth}@{}}{\scriptsize Plain numbers: bit-identical on every row;
+j: within thread jitter; \textbf{d}: divergent; \textbf{f}: failed to load; --: not run as a
+container (the InferenceService rows cover CKF 1.11's XGBoost and LightGBM rocks).}
+\end{tabular}
+\end{table}
+
+\emph{Canonical's rocks match the upstream images.} Compared with each other directly, the rocks and
+the upstream images returned the same output on all 5,484,156 rows compared except 292 random-forest
+rows, which differ by at most $3.3\times10^{-16}$, within the forest's thread jitter. The builds
+differ in operating system and Python but not in their numerical libraries, and nothing else moved.
+
+\emph{V1 \code{null} and an imputer.} Adult's logistic regression diverges over V1 on every build
+and end to end through an InferenceService: 365 of 5,000 scores move, by up to 0.13, and 10--11
+decisions change at each operating point. V2 with \code{FP64} is unaffected.
+
+\emph{\code{protocolVersion: v2} changes the server.} Declared with the V2 protocol, every
+scikit-learn, XGBoost and LightGBM model lands on MLServer 1.5.0, whose image carries scikit-learn
+1.4.1 and NumPy 1.26. Logistic-regression scores move on every row of every dataset, by up to 0.15
+(Fig.~\ref{fig:scatter}); HistGradientBoosting cannot be loaded at all. No decision changes at 0.5,
+but 2,589 change at the cost-optimal thresholds and 1,271 at the alert budgets over the six datasets,
+every one a missed positive.
+
+\emph{Batch size and protocol.} One row per request moves logistic-regression scores by up to 37 ULP
+on dense inputs, without changing a decision; scikit-learn does the same in process. gRPC is
+bit-identical in containers, but no ClusterServingRuntime, in Charmed Kubeflow or upstream, offers
+gRPC for these formats, so an InferenceService cannot request it.
+
+\emph{Text.} The two transformer classifiers change no label at batch sizes 1, 8 and 32 (18 runs,
+16,848 rows). Their logits differ from the reference by up to $1.5\times10^{-5}$, and
+\code{huggingfaceserver} rounds probabilities to four decimals. The server accepts no sentence
+pairs: a V1 pair is refused, and a V2 \code{[n,~2]} tensor is answered as $2n$ single sentences, so
+MNLI travels as one string joined by \code{[SEP]}.
+
+\emph{Configuration tier.} The largest gap is the default output method: \code{sklearnserver}'s
+labels equal the model's own \code{predict()} on 2,083,344 of 2,083,374 rows, but differ from the
+decision validated at the cost-optimal threshold on up to 56.5\% of rows, depending on the dataset.
+A tensor declared \code{FP32} moves every logistic-regression score, by at most $4.1\times10^{-7}$,
+and changes no decision in our corpus. A V1 body holding a \code{NaN} token is refused with HTTP
+400. MLflow 3.15's default artifacts cannot always be served: scikit-learn and LightGBM models
+logged as \code{skops} start a server without a model, and an XGBoost model logged with an input
+example crashes \code{xgbserver}.
+
+\subsection{RQ2: Root causes}
+\label{sec:rq2}
+
+\textbf{Every divergence is explained in process, and three causes are defects.} Triage walked 181
+divergent tabular runs and 6 text runs, plus 40 faithful runs as controls, in which it found no
+cause. In every divergent run the runtime's own model class, called inside the image on the same
+request bodies, returned what was served: bit for bit, or within a forest's thread jitter. Table~\ref{tab:rq2} lists the causes.
+
+\begin{table}[t]
+\caption{RQ2: the cause of each divergent run (the first step that changes the answer)}
+\label{tab:rq2}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{5.25cm}rr@{}}
+\toprule
+Cause & Runs & Changed \\
+\midrule
+transport: an \code{FP32} tensor rounds every feature & 50 & 0 \\
+transport: MLServer's MLflow runtime refuses \code{FP32} for a float64 signature & 30 & refused \\
+\textbf{environment: MLServer 1.5.0 cannot load HistGradientBoosting} & 30 & refused \\
+transport: V1 refuses bodies holding a \code{NaN} token & 32 & refused \\
+batch: OpenBLAS picks another kernel for one row & 17 & 0 \\
+\textbf{environment: MLServer 1.5.0 scores logistic regression as $\sigma(2d)$} & 12 & 7,720 \\
+\textbf{transport: V1 \code{null} becomes \code{None}, which the imputer keeps} & 9 & 172 \\
+none: a forest's thread jitter & 1 & 0 \\
+text: CPU, torch 2.10 vs 2.9.1, padding & 6 & 0 labels \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Version skew behind a protocol choice.} Every preprocessing step of the logistic-regression
+pipeline is identical inside MLServer's image; only \code{predict\_proba} differs. scikit-learn 1.5
+pickles \code{multi\_class='deprecated'}, which 1.4.1 does not recognise, so it takes its
+multinomial branch and returns $\mathrm{softmax}([-d, d]) = \sigma(2d)$, equal to the served scores
+to $3\times10^{-16}$. The labels keep their sign, which is why decisions at 0.5 agree.
+HistGradientBoosting fails for two reasons: inside a pipeline, scikit-learn 1.4.1 lacks a class
+that 1.5 pickles (four datasets); on its own, NumPy 1.26 cannot read the NumPy 2 random generator
+every fitted model keeps (two datasets).
+
+\emph{\code{null} is never imputed.} KServe builds V1 input with \code{np.array(instances)}. One
+\code{null} in a batch makes it an object array holding \code{None}, which
+\code{SimpleImputer(missing\_values=np.nan)} does not treat as missing, so a missing category
+reaches the one-hot encoder as an unknown one and is encoded as all zeros. The tree models convert
+the array to floats, \code{None} becomes NaN, and they are unaffected. Scoring the same object array
+in process reproduces the served scores bit for bit.
+
+\emph{Not defects.} The rest is configuration or arithmetic: an \code{FP32} tensor rounds what the
+client asked to round; JSON has no NaN; OpenBLAS sums a one-row product in another order, in process
+as well; and the transformers' differences come in roughly equal parts from the node's CPU, the
+rock's newer torch and padding within a batch, with nothing added by the server.
+
+\emph{Lessons for the method.} Three early walks disagreed with themselves, and each pointed to a
+rule. Build the server's model the way the server does: a hand-built text model missed a
+lower-casing option that the server's entrypoint sets, and blamed the runtime for five accented
+sentences. Run in the image's service environment: a rock's Pebble layer sets the Python path its
+server needs. Score what the method returns: MLServer answers \code{predict} with labels for
+XGBoost and LightGBM, and comparing probabilities there made a faithful control look divergent.
+
+\subsection{RQ3: Consequence}
+\label{sec:rq3}
+
+\textbf{A fault's consequence is set by the operating point.} Table~\ref{tab:rq3} judges all 1,132
+recorded tabular runs at the three frozen operating points. Labels instead of scores change 1,892
+decisions at 0.5 (1,852 of them random-forest scores of exactly 0.5, where \code{predict()} breaks
+the tie towards the negative class) and 263,214 at the cost-optimal threshold. MLServer's skew
+preserves the 0.5 boundary exactly and changes 5,178 decisions at the cost threshold. A check at 0.5
+sees neither.
+
+\begin{table}[t]
+\caption{RQ3: what each fault changes over its recorded runs, at the fixed (0.5), cost-optimal and
+alert-budget thresholds}
+\label{tab:rq3}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Fault (runs) & Decisions changed & Refused & Cost $\Delta$ (\%) \\
+& \scriptsize fixed / cost / budget & \scriptsize rows & \scriptsize median \\
+\midrule
+cannot load (36) & 0 / 0 / 0 & 20,800 & 44 / 118 / 79 \\
+refuses (56) & 2 / 468 / 80 & 463,016 & 51 / 127 / 83 \\
+labels (396) & 1,892 / 263,214 / 100,692 & 0 & 0 / 31 / 23 \\
+MLServer 1.5.0 (12) & 0 / 5,178 / 2,542 & 0 & 0 / 12 / 11 \\
+V1 \code{null} (5) & 42 / 45 / 45 & 0 & 0.5 / 0.1 / 0.9 \\
+\code{FP32} tensor (206) & 0 / 0 / 0 & 0 & 0 \\
+one row per request (17) & 0 / 0 / 0 & 0 & 0 \\
+no fault (404) & 0 / 0 / 0 & 0 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{The cost ratio.} Fig.~\ref{fig:ratio} re-chooses the cost-optimal threshold for each ratio.
+MLServer's skew changes 362 decisions at $r=1$ and 13,900 at $r=20$; labels change between 18,618
+and 705,525. The faults with the largest consequence are the ones whose damage grows as the
+threshold moves away from 0.5.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/ratio.pdf}
+\caption{Decisions changed at the cost-optimal threshold, re-chosen for each cost ratio, summed
+over each fault's runs. The further the threshold sits from 0.5, the more a fault that preserves
+0.5 costs.}
+\label{fig:ratio}
+\end{figure}
+
+\emph{Harmless differences exist.} \code{FP32} tensors move scores in 206 runs and change no decision
+at any threshold or cost ratio; forest jitter changes none either. A decision-level check passes
+them. An exact score check does not (Section~\ref{sec:rq4}).
+
+\emph{KONTOGRAPH on public data.} On creditcard-fraud (0.17\% positives) at the alert budget,
+serving HistGradientBoosting's labels instead of its scores changes scores by a mean absolute
+$2.0\times10^{-4}$, 0.021\% of decisions and 13.6\% of alerts (medians over 18 runs); MLServer's
+logistic regression, $5.6\times10^{-4}$, 0.028\% and 15.5\%. KONTOGRAPH's ONNX export:
+$7.4\times10^{-8}$, 0.26\% and 12\%~\cite{kontograph}. The mechanisms differ but the shape is the
+same: on rare-positive data the mean is set by the negatives, and the alerts live in the tail.
+
+\emph{Refusals.} A refused batch raises no alert for its rows. For a client that fails open, the
+median cost of the 56 refusing runs rises by 51\%, 127\% and 83\% at the three thresholds.
+
+\subsection{RQ4: The gate}
+\label{sec:rq4}
+
+\textbf{The gate caught all 564 harmful instances with no false alarm; no baseline did both.}
+Table~\ref{tab:rq4} evaluates the checks on 1,096 fault instances: 1,036 recorded runs and 60
+injected ones.
+
+\begin{table*}[t]
+\caption{RQ4: instances caught by each check. A harmful instance changes a decision or refuses a row;
+failing a harmless one is a false alarm (bold). The bottom rows give Wilson 95\% intervals}
+\label{tab:rq4}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+Fault & Harmful & Instances & Smoke & Schema & MAE $10^{-2}$ & MAE $10^{-3}$ & MAE $10^{-4}$ & Exact & Gate \\
+\midrule
+the runtime cannot load the model & yes & 36 & 36 & 36 & 36 & 36 & 36 & 36 & 36 \\
+the server or the model refuses the request & yes & 56 & 56 & 56 & 56 & 56 & 56 & 56 & 56 \\
+labels instead of scores & yes & 396 & 0 & 372 & 332 & 332 & 393 & 396 & 396 \\
+MLServer 1.5.0 serves the model & yes & 12 & 0 & 0 & 10 & 10 & 12 & 12 & 12 \\
+V1 \code{null} into an imputer & yes & 4 & 0 & 0 & 0 & 4 & 4 & 4 & 4 \\
+two correlated features swapped (injected) & yes & 30 & 0 & 0 & 18 & 26 & 29 & 30 & 30 \\
+an unvalidated retrain deployed (injected) & yes & 30 & 0 & 0 & 19 & 25 & 30 & 30 & 30 \\
+features sent as an \code{FP32} tensor & no & 204 & 0 & 0 & 0 & 0 & 0 & \textbf{76} & 0 \\
+no fault, or within a forest's thread jitter & no & 328 & 0 & 0 & 0 & 0 & 0 & \textbf{39} & 0 \\
+\midrule
+harmful caught (of 564) & & & 16.3\% & 82.3\% & 83.5\% & 86.7\% & 99.3\% & 100\% & 100\% \\
+& & & \scriptsize 13.5--19.6 & \scriptsize 78.9--85.2 & \scriptsize 80.2--86.3 & \scriptsize 83.7--89.3 & \scriptsize 98.2--99.7 & \scriptsize 99.3--100 & \scriptsize 99.3--100 \\
+false alarms (of 532) & & & 0\% & 0\% & 0\% & 0\% & 0\% & \textbf{21.6\%} & 0\% \\
+& & & \scriptsize 0--0.7 & \scriptsize 0--0.7 & \scriptsize 0--0.7 & \scriptsize 0--0.7 & \scriptsize 0--0.7 & \scriptsize 18.3--25.3 & \scriptsize 0--0.7 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\emph{Smoke tests} catch only the faults that stop the server answering. \emph{Schema validation}
+misses every fault that keeps the output's shape: MLServer, V1 \code{null}, the swapped features and
+the retrain (0 of 76). \emph{An MAE tolerance} averages a few changed rows into many unchanged ones:
+76 of the 93 instances it misses at $10^{-2}$ are on creditcard-fraud, where labels, MLServer, a
+swap or a retrain move the mean by a median of $6\times10^{-4}$. A tolerance of $10^{-4}$ catches 99\%
+because no harmless change in this corpus moves the mean by more; nothing makes that true in
+general, and choosing it requires knowing the harmful faults in advance. \emph{An exact score match}
+catches everything and fails 22\% of the harmless instances: the \code{FP32} roundings that move a
+score and the forests whose jitter shows. The gate needs no tolerance, because the thresholds it judges against were frozen
+at validation time.
+
+\emph{Golden-set size.} Fig.~\ref{fig:detection} applies Eq.~\eqref{eq:detect} to the harmful
+instances that answer every request (a refusal is caught by any golden set). The median instance is
+caught with 95\% probability by 15 to 446 uniform rows, depending on the fault. The tail is long:
+instances on creditcard-fraud that change 3 to 12 of 56,962 rows need up to 35,977 uniform rows.
+For rare-positive data a golden set should therefore be drawn around the decision boundary (every
+validated alert, and the rows nearest each threshold) rather than uniformly; this is the next change
+to the bundle.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/detection.pdf}
+\caption{Mean probability that a uniform golden set of $m$ rows contains a row whose decision the
+fault changes (Eq.~\ref{eq:detect}), over each fault's instances that answer every request (count
+in brackets). Most instances need tens of rows; rare-positive instances need tens of thousands.}
+\label{fig:detection}
+\end{figure}
+
+\emph{On Charmed Kubeflow.} We ran the \code{gated\_deploy} pipeline on Charmed Kubeflow 1.11. It
+trains a logistic regression on Adult (test ROC AUC 0.906), freezes the three operating points
+(cost-optimal 0.1495, budget 0.4082), logs the model and a 5,000-row bundle to MLflow, deploys an
+InferenceService, gates it and promotes it only if the gate passes. Three runs differed in one
+field of the InferenceService (Table~\ref{tab:ckf}). All three became ready and answered every row,
+so a smoke test passes all three; neither failing deployment changes a decision at 0.5. The first
+run of the faithful deployment passed the gate but failed to promote on a transient MLflow timeout
+after the virtual machine restarted; run again, it passed and promoted.
+
+\begin{table}[t]
+\caption{The gate on Charmed Kubeflow 1.11: one model, three deployments}
+\label{tab:ckf}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+InferenceService & Gate & Rows & Changed & Cost \\
+& & \scriptsize changed & \scriptsize fixed / cost / budget & \scriptsize $\mathit{FP}+5\cdot\mathit{FN}$ \\
+\midrule
+\code{PREDICT\_PROBA=true} & pass & 0 & 0 / 0 / 0 & 1,558 \\
+runtime default & \textbf{fail} & 1,233 & 0 / 1,233 / 222 & 2,725 (+75\%) \\
+\code{protocolVersion: v2} & \textbf{fail} & 745 & 0 / 634 / 111 & 1,872 (+20\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Before an upgrade.} Charmed Kubeflow plans to move to KServe 0.22. We gated all 30 tabular
+models on KServe's v0.22.0-rc1 \code{sklearnserver}, \code{xgbserver} and \code{lgbserver} images,
+with the 0.17.0 images as the control. The model libraries do not change in the release candidate,
+but NumPy (2.2.4 to 2.4.6), SciPy (1.15.2 to 1.17.1) and OpenBLAS (0.3.28 to 0.3.31) do. All 30 models
+pass on both versions, with bit-identical scores apart from forest jitter: the new numerical stack
+changes no score these models compute.
+
+% ==================================================================================================
+\section{Upstream outcomes}
+\label{sec:upstream}
+
+Each defect went to the project that owns the code, as an issue with the one-row reproduction, and
+a short Charmed Kubeflow issue links each upstream one (Table~\ref{tab:issues}). Two operability
+defects surfaced while building the harness: \code{lgbserver}'s \code{--nthread=1} never reaches
+LightGBM, so under the runtime's one-CPU limit idle OpenMP threads starve the request thread (about
+40 times slower), and the rocks kept the model server's own output out of the container log. We
+also proposed a serving-fidelity acceptance test for Charmed Kubeflow: a notebook that serves three
+small models on every runtime KServe chooses and compares scores, not only labels. On Charmed
+Kubeflow 1.11 it passes for KServe's runtimes and fails, as it should, on
+\code{protocolVersion: v2}. At the time of writing all of these were open.
+
+\begin{table}[t]
+\caption{Issues filed from parity's findings}
+\label{tab:issues}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.1cm}p{4.9cm}@{}}
+\toprule
+Issue & Finding \\
+\midrule
+\href{https://github.com/canonical/kserve-operators/issues/879}{canonical/\allowbreak kserve-operators\#879} &
+\code{protocolVersion: v2} selects MLServer 1.5.0: $\sigma(2d)$ scores; HistGradientBoosting cannot load \\
+\href{https://github.com/kserve/kserve/issues/6874}{kserve/kserve\#6874},
+\href{https://github.com/canonical/kserve-rocks/issues/369}{canonical/kserve-rocks\#369} &
+V1 \code{null} is never imputed; one-line fix tested in both images \\
+\href{https://github.com/kserve/kserve/issues/6875}{kserve/kserve\#6875},
+\href{https://github.com/canonical/kserve-rocks/issues/370}{canonical/kserve-rocks\#370} &
+\code{huggingfaceserver} cannot serve sentence pairs; fix tested \\
+\href{https://github.com/canonical/kserve-operators/issues/869}{canonical/\allowbreak kserve-operators\#869} &
+\code{--nthread=1} ignored by \code{lgbserver}: $\sim$40$\times$ slower under one CPU \\
+\href{https://github.com/canonical/kserve-rocks/issues/366}{canonical/kserve-rocks\#366} &
+the rocks hide the model server's log and restart a crashed server inside the container \\
+\href{https://github.com/canonical/charmed-kubeflow-uats/issues/349}{canonical/\allowbreak charmed-kubeflow-uats\#349} &
+proposed serving-fidelity acceptance test \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ==================================================================================================
+\section{Threats to validity}
+\label{sec:threats}
+
+We follow the usual classification~\cite{wohlin}.
+
+\emph{Construct.} What counts as a divergence is a choice; the two tiers keep implementation and
+configuration apart, and the raw counts for both are published. Decisions at three thresholds stand
+in for business impact, and the cost ratio is published only for credit-g, so we vary it from 1 to
+20. The injected faults are one plausible instance of each per model (the two most correlated
+features, one other seed on 90\% of the rows), not a distribution of them, so the rates in
+Table~\ref{tab:rq4} are rates over this corpus's instances, not over faults in the wild. The gate's
+catch rate is 100\% by construction on its own golden set; the evidence for \RQ{4} is how the
+baselines behave on the same instances and how large a golden set must be.
+
+\emph{Internal.} Forest floors come from 50 calls; a served forest runs eight threads under a
+one-CPU quota and may finish them in orders the in-process estimate never saw, so a forest
+difference above its floor is re-run before it is called a divergence. The container path skips the
+storage initializer, Knative and Istio; the InferenceService path covers them but enters at the
+cluster-local gateway, not the authenticated ingress. The batch-size-1 sweep replays the first
+1,000 golden rows of each model.
+
+\emph{External.} Tabular binary classification and two text classifiers, on CPUs only: no images,
+no GPUs, no large language models. The results hold for KServe 0.17, MLflow 3.15 and the rocks as of
+November and December 2026; rocks are rebuilt often, so results are tied to image digests. Most
+container runs used one laptop CPU; kernels that OpenBLAS selects at run time may differ on other
+processors, and the cluster runs on a second CPU model.
+
+\emph{Conclusion.} Rates carry Wilson intervals, but with hundreds of runs no claim should rest on
+one interval. The main claims are about whether a divergence exists and what causes it, and each is
+confirmed by an in-process reproduction rather than by a rate.
+
+% ==================================================================================================
+\section{Related work}
+\label{sec:related}
+
+\paragraph*{Differential testing}
+Differential testing runs one input through several implementations and treats disagreement as a
+signal~\cite{mckeeman}; it is how C compilers~\cite{csmith} and database engines~\cite{norec} are
+tested, and how Cedar's implementation is checked against its verified model~\cite{cedar}. It sidesteps
+the oracle problem~\cite{barr}. parity applies it to the paths one model takes to production, with
+the validated model as the reference and decisions at operating points as the comparison, and adds a
+noise floor because some models are not deterministic.
+
+\paragraph*{Testing deep-learning libraries}
+CRADLE compares the outputs of one model across deep-learning backends to find and localise
+library bugs~\cite{cradle}; LEMON generates models to drive such comparisons~\cite{lemon}, and Audee
+generates inputs and parameters for them~\cite{audee}. These tools test library implementations with
+many generated models. parity holds the model and its real validation data fixed and tests the
+serving stack around them, and it judges a difference by its effect on decisions rather than by a
+distance on outputs.
+
+\paragraph*{Deployment and conversion faults}
+Studies of deployment faults in mobile applications~\cite{deploymentfaults} and of failures in ONNX
+model converters~\cite{onnxconverters} mine reported problems, and surveys catalogue deployment
+challenges~\cite{paleyes}. KONTOGRAPH measured one conversion's consequence on a private
+anti-money-laundering model~\cite{kontograph}. parity measures execution skew systematically in a
+production serving stack and reports which faults occur on it, with root causes.
+
+\paragraph*{Testing ML in production}
+Training--serving skew is a recognised risk~\cite{techdebt,rulesofml}; the ML Test Score asks teams
+to test for it~\cite{mltestscore}, and data validation detects skew in the features a model
+receives~\cite{datavalidation}. parity checks the other half: that the model, given the same
+features, computes the same decisions in serving, and it turns that check into a promotion gate
+evaluated by fault injection, in the spirit of mutation analysis~\cite{demillo,jiaharman} and its
+deep-learning variants~\cite{deepmutation}.
+
+\paragraph*{Floating point and determinism}
+The non-associativity of floating-point sums~\cite{goldberg,higham} and its effect on inference with
+batching~\cite{batchinvariance} explain the harmless differences we see. Our contribution is to
+measure when such differences change decisions, per model family and operating point.
+
+% ==================================================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+A served model can answer every request, return the expected shape and stay close to the validated
+scores on average, and still make different decisions. On Charmed Kubeflow 1.11, Canonical's
+rebuilt model servers are faithful to the upstream images. The faults we found sit at the edges of
+the stack: a protocol declaration that silently changes the server and with it the library version,
+a JSON \code{null} that escapes an imputer, and an output method that returns labels where scores
+were validated. Their consequence is set by the operating point: the most expensive faults are
+invisible at 0.5. A check that replays validated rows and compares decisions at the frozen
+thresholds catches every such fault in our corpus with no false alarm, needs no tolerance, and fits
+into a promotion pipeline as one step. Its open problem is the size of the golden set for
+rare-positive data, which we expect to solve by drawing the golden set around the thresholds.
+
+\paragraph*{Data and code availability}
+parity, the corpus definition (OpenML identifiers, model revisions and content hashes; no data rows
+are redistributed), every results table, the Kubeflow Pipelines components and the scripts behind
+this paper's figures are at \url{https://github.com/aabolfadl/parity} under the Apache-2.0 licence.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
