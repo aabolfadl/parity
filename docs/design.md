@@ -379,6 +379,6 @@ confirmed by an in-process reproduction, not by a rate.
 | W1 | Corpus, reference path, noise floor | done |
 | W2 | Container harness; upstream images and rocks vs the reference; first tables; this document | done: [results/serving/](../results/serving/) |
 | W3 | InferenceService path on Charmed Kubeflow; MLServer, huggingfaceserver, gRPC, batch sizes; the full RQ1 matrix | done: [results/serving/](../results/serving/) |
-| W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | done: [results/rq2/](../results/rq2/); issues and the UAT proposal drafted |
+| W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | done: [results/rq2/](../results/rq2/); filed: [kserve/kserve#6874](https://github.com/kserve/kserve/issues/6874), [#6875](https://github.com/kserve/kserve/issues/6875), [kserve-rocks#369](https://github.com/canonical/kserve-rocks/issues/369), [#370](https://github.com/canonical/kserve-rocks/issues/370), a [correction on kserve-operators#879](https://github.com/canonical/kserve-operators/issues/879#issuecomment-7678102403); UAT proposal [charmed-kubeflow-uats#349](https://github.com/canonical/charmed-kubeflow-uats/issues/349) |
 | W5 | RQ3; RQ4 gate and fault injection | |
 | W6-W7 | Paper, v0.1, arXiv (28 December 2026) | |

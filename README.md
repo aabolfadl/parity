@@ -252,11 +252,11 @@ image by digest and sends it. `--check` confirms the answer bit for bit.
 |---|---|---|---|
 | Transport: an FP32 tensor rounds every feature | 50 | 0 | not a bug: the client asked for FP32 |
 | Transport: MLServer's MLflow runtime refuses FP32 for a float64 signature (HTTP 500) | 30 | every row fails | not a bug, if an unhelpful 500 |
-| Environment: MLServer 1.5.0 can't load HistGradientBoosting (`_RemainderColsList` on 4 datasets, NumPy's `PCG64` on 2) | 30 | every row fails | [#879](https://github.com/canonical/kserve-operators/issues/879), plus a correction comment (drafted) |
+| Environment: MLServer 1.5.0 can't load HistGradientBoosting (`_RemainderColsList` on 4 datasets, NumPy's `PCG64` on 2) | 30 | every row fails | [#879](https://github.com/canonical/kserve-operators/issues/879) and its [correction](https://github.com/canonical/kserve-operators/issues/879#issuecomment-7678102403) |
 | Transport: V1 refuses a body holding a `NaN` token (every body, or some) | 32 | those rows fail | not a bug: JSON has no NaN |
 | Batch size 1: OpenBLAS picks another kernel for a one-row matrix | 17 | 0 | not a bug: in process too |
 | Environment: MLServer 1.5.0's scikit-learn 1.4.1 scores logistic regression as `sigmoid(2d)` | 12 | 7,720 | [#879](https://github.com/canonical/kserve-operators/issues/879) |
-| Transport: V1 `null` becomes `None`, which an imputer doesn't treat as missing | 9 | 172 | upstream KServe issue + kserve-rocks issue (drafted) |
+| Transport: V1 `null` becomes `None`, which an imputer doesn't treat as missing | 9 | 172 | [kserve/kserve#6874](https://github.com/kserve/kserve/issues/6874), [kserve-rocks#369](https://github.com/canonical/kserve-rocks/issues/369) |
 | None: a forest's own thread jitter | 1 | 0 | noise |
 | Text: the node's CPU, torch 2.10 vs 2.9.1, padding (up to 1.3e-5 in logits) | 6 | 0 labels | not a bug |
 
@@ -272,12 +272,23 @@ the same request bodies, returns what was served, so HTTP, the pod, Knative and 
 - *MLServer 1.5.0's scikit-learn 1.4.1* (logistic regression as `sigmoid(2d)`; HistGradientBoosting
   can't be loaded): filed as
   [canonical/kserve-operators#879](https://github.com/canonical/kserve-operators/issues/879) in
-  week 3. The walk confirms it is the image's environment and nothing else.
+  week 3. The walk confirms it is the image's environment and nothing else, and found a second
+  reason HistGradientBoosting can't load (NumPy 1.26 can't read NumPy 2's `Generator`), added as a
+  [comment](https://github.com/canonical/kserve-operators/issues/879#issuecomment-7678102403).
 - *V1 `null` is never imputed* (KServe's `get_predict_input` keeps `None`): an upstream KServe
-  issue with a one-line fix tested in both images, and a short kserve-rocks issue linking it
-  (drafted).
+  issue with a one-line fix tested in both images
+  ([kserve/kserve#6874](https://github.com/kserve/kserve/issues/6874)), and a short kserve-rocks issue linking it
+  ([canonical/kserve-rocks#369](https://github.com/canonical/kserve-rocks/issues/369)).
 - *huggingfaceserver can't serve sentence pairs*, found while building the text paths: an
-  upstream issue with a tested fix, and a short kserve-rocks issue (drafted).
+  upstream issue with a tested fix ([kserve/kserve#6875](https://github.com/kserve/kserve/issues/6875)), and a short kserve-rocks issue
+  ([canonical/kserve-rocks#370](https://github.com/canonical/kserve-rocks/issues/370)).
+
+The serving-fidelity UAT that would have caught
+[kserve-operators#879](https://github.com/canonical/kserve-operators/issues/879) before a user did is proposed in
+[canonical/charmed-kubeflow-uats#349](https://github.com/canonical/charmed-kubeflow-uats/issues/349):
+a notebook that serves three small models on every runtime KServe picks and compares the scores,
+not only the labels. On CKF 1.11 it passes for KServe's runtimes and fails, as it should, on
+`protocolVersion: v2`.
 
 **Not bugs (the equivalence note).** An FP32 tensor rounds every feature: the client asked for
 it, and no decision flipped. Batch size 1 moves logistic-regression scores by up to 37 ULP because
