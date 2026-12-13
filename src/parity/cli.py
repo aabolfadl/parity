@@ -23,6 +23,11 @@ app = typer.Typer(
 )
 corpus_app = typer.Typer(no_args_is_help=True, help="Inspect and build the corpus.")
 app.add_typer(corpus_app, name="corpus")
+gate_app = typer.Typer(
+    no_args_is_help=True,
+    help="The fidelity gate: check that a deployed model makes the validated decisions.",
+)
+app.add_typer(gate_app, name="gate")
 # Tables are wide; don't squash them to 80 columns when output is piped or logged.
 console = Console() if sys.stdout.isatty() else Console(width=200)
 
@@ -513,6 +518,67 @@ def repro_cmd(
             got = outcome["error"] or repr(outcome["value"])
             console.print(f"  {kind.replace('_', ' ')}: {got}  {verdict}")
     console.print(f"Reproduction: [cyan]{target / 'repro.sh'}[/]")
+
+
+@gate_app.command("bundle")
+def gate_bundle_cmd(
+    dataset: Annotated[str, typer.Option("--dataset", "-d", help="The dataset.")],
+    model: Annotated[str, typer.Option("--model", "-m", help="The model.")],
+    out: Annotated[Path, typer.Option("--out", "-o", help="The bundle directory to write.")],
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+) -> None:
+    """Write the bundle a gate needs for a corpus model: its golden set, the validated scores
+    and the frozen thresholds. (A team's own validation step calls parity.gate.log_bundle.)"""
+    from parity import bundles, gate
+
+    ws = Workspace(workdir)
+    record = ws.read_index()[f"{dataset}/{model}"]
+    path = gate.write_bundle(bundles.bundle_for(ws, record), out)
+    console.print(f"Bundle: [cyan]{path}[/]")
+
+
+@gate_app.command("check")
+def gate_check_cmd(
+    bundle: Annotated[Path, typer.Option("--bundle", "-b", help="A bundle directory.")],
+    url: Annotated[str, typer.Option(help="The endpoint's base URL, e.g. http://host:8080.")],
+    model_name: Annotated[str, typer.Option("--model-name", help="The served model's name.")],
+    wire: Annotated[
+        str | None, typer.Option(help="v1, v2-fp64 or v2-fp32 (default: the bundle's).")
+    ] = None,
+    batch_size: Annotated[int, typer.Option(help="Rows per request.")] = 32,
+    header: Annotated[
+        list[str] | None,
+        typer.Option(help="A request header, Name=value (repeatable): a Host, a token."),
+    ] = None,
+    max_flips: Annotated[
+        int, typer.Option(help="Decisions allowed to differ per operating point.")
+    ] = 0,
+    report: Annotated[Path | None, typer.Option(help="Write the report as JSON.")] = None,
+    markdown: Annotated[Path | None, typer.Option(help="Write the report as Markdown.")] = None,
+) -> None:
+    """Replay a bundle's golden set through an endpoint and compare the decisions with the
+    validated ones. Exits 1 if any decision differs (beyond --max-flips) or any row is refused."""
+    import json
+
+    from parity import gate
+
+    headers = dict(h.split("=", 1) for h in header or [])
+    result = gate.check(
+        gate.load_bundle(bundle),
+        url,
+        model_name,
+        wire=wire,
+        batch_size=batch_size,
+        headers=headers,
+        tolerance=gate.Tolerance(max_flips=max_flips),
+    )
+    text = result.to_markdown()
+    console.print(text, markup=False, highlight=False)
+    if report is not None:
+        report.write_text(json.dumps(result.to_dict(), indent=2, default=str) + "\n")
+    if markdown is not None:
+        markdown.write_text(text)
+    raise typer.Exit(0 if result.passed else 1)
 
 
 if __name__ == "__main__":
