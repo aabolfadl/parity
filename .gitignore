@@ -21,3 +21,13 @@ htmlcov/
 # Editors
 .vscode/
 .idea/
+
+# LaTeX build products (paper/)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/main.pdf
