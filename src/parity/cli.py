@@ -13,6 +13,7 @@ from rich.table import Table
 
 from parity import __version__
 from parity.config import MODEL_KINDS, Corpus, ModelKind, load_corpus
+from parity.serving.runtimes import CPU_LIMIT
 from parity.workspace import Workspace
 
 app = typer.Typer(
@@ -430,6 +431,13 @@ def triage_cmd(
     text: Annotated[
         bool, typer.Option(help="Triage the text classifiers' runs instead of the tabular ones.")
     ] = False,
+    cpu: Annotated[
+        str,
+        typer.Option(
+            help="CPU limit of the image's container or pod. Libraries size their thread pools "
+            "from the cores they see, not the limit, so this changes speed, not results."
+        ),
+    ] = CPU_LIMIT,
 ) -> None:
     """RQ2: walk every divergent run from the reference to the served answer, one stage at a
     time, inside the image it was served from, and name the stage that causes it."""
@@ -446,7 +454,9 @@ def triage_cmd(
         console.print(message, markup=False, highlight=False)
 
     where_: triage_run.Where = where  # pyright: ignore[reportAssignmentType]
-    results = list(triage_run.run(ws, jobs, where_, namespace, skip_done=not redo, log=log))
+    results = list(
+        triage_run.run(ws, jobs, where_, namespace, skip_done=not redo, log=log, cpu=cpu)
+    )
     console.print(f"{len(results)} runs triaged into {ws.root / 'triage'}")
 
 

@@ -25,6 +25,7 @@ from typing import Any, Literal
 import pandas as pd
 
 from parity.compare import compare_one, served_runs
+from parity.serving.runtimes import CPU_LIMIT
 from parity.triage.executors import DockerExecutor, Executor, triage_pod
 from parity.triage.textwalk import run_text_walk
 from parity.triage.walk import run_walk, write
@@ -110,6 +111,7 @@ def run(
     namespace: str = "ahmed",
     skip_done: bool = True,
     log: Log = print,
+    cpu: str = CPU_LIMIT,
 ) -> Iterator[dict[str, Any]]:
     todo = [j for j in jobs if not (skip_done and _done(ws, j))]
     by_image: dict[str, list[Job]] = {}
@@ -121,10 +123,10 @@ def run(
             executor: Executor
             if use_pod:
                 log(f"[triage] pod from {ref} ({len(group)} runs)")
-                executor = stack.enter_context(triage_pod(ref, namespace))
+                executor = stack.enter_context(triage_pod(ref, namespace, cpu=cpu))
             else:
                 log(f"[triage] docker {ref} ({len(group)} runs)")
-                executor = DockerExecutor(ref)
+                executor = DockerExecutor(ref, cpus=cpu)
             for job in group:
                 frame = pd.read_parquet(job.parquet) if job.parquet else None
                 try:
