@@ -121,6 +121,18 @@ def test_a_step_that_fails_is_the_cause() -> None:
     ]
 
 
+def test_a_step_on_a_model_that_did_not_load_fails_with_the_load_error(tmp_path: Path) -> None:
+    (tmp_path / "model.pkl").write_bytes(b"")  # unpickling raises EOFError
+    req = executors.Request()
+    req.add_model_dir(tmp_path, ["model.pkl"])
+    req.add_array("X", np.zeros((2, 3)))
+    req.op("load", id="m", loader="pickle", file="model.pkl")
+    req.op("score", id="s", model="m", input="X", method="proba")
+    res = executors.HostExecutor().run(req)
+    assert res.error("m") == res.error("s")
+    assert (res.error("s") or "").startswith("EOFError")
+
+
 def test_a_refused_body_scores_as_failed_rows(model_dir: Path) -> None:
     X = np.random.default_rng(2).normal(size=(5, 3))
     req = executors.Request()

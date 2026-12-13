@@ -451,6 +451,14 @@ def _array(state, name):
     return array
 
 
+def _model(state, name):
+    """A loaded model. One that failed to load raises its own error again, so an operation
+    that needed it fails with the reason (a pickle the image can't read), not a KeyError."""
+    if name not in state["models"] and name in state["failures"]:
+        raise state["failures"][name]
+    return state["models"][name]
+
+
 def _call(entry, X, method):
     import numpy as np
 
@@ -502,7 +510,7 @@ def _join(parts):
 
 
 def op_score(state, op):
-    entry = state["models"][op["model"]]
+    entry = _model(state, op["model"])
     parts = []
     for X in _inputs(state, op):
         if isinstance(X, int):
@@ -540,7 +548,7 @@ def _mlserver_result(response, output):
 def op_serve(state, op):
     import asyncio
 
-    entry = state["models"][op["model"]]
+    entry = _model(state, op["model"])
     model, kind = entry["model"], entry["kind"]
     if op.get("env"):
         os.environ.update(op["env"])
@@ -608,7 +616,7 @@ def op_hf_logits(state, op):
     import numpy as np
     import torch
 
-    entry = state["models"][op["model"]]
+    entry = _model(state, op["model"])
     model, tokenizer = entry["model"], entry["tokenizer"]
     rows = json.loads(state["blobs"][op["texts"]])
     batch = op.get("batch") or 1
@@ -716,6 +724,7 @@ def run(header, blobs):
         "failed_rows": {},
         "tmp": tempfile.mkdtemp(prefix="parity-triage-"),
         "service_env": _apply_service_env(),
+        "failures": {},
     }
     results = {}
     for op in header["ops"]:
@@ -725,6 +734,7 @@ def run(header, blobs):
         except BaseException as e:  # a crash is a finding (a model that can't load)
             if isinstance(e, KeyboardInterrupt):
                 raise
+            state["failures"][key] = e
             results[key] = {
                 "ok": False,
                 "error": _clip(f"{type(e).__name__}: {e}"),
