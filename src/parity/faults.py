@@ -259,9 +259,8 @@ def injected(
                 ws, corpus, specs[record.dataset], record, ws.root / "faults" / record.key
             )
             report = serve_and_check(image, record, model_dir, bundle)
-            row = instance(
-                report, fault="stale", origin="injected", detail="seed+1, 90%", **columns
-            )
+            detail = "another seed, 90% of the training rows"
+            row = instance(report, fault="stale", origin="injected", detail=detail, **columns)
             out.append({**row, "path": f"container.kserve.{source}.{score_method(rt)}"})
             log(f"{record.key} stale: {_short(report)}")
     return pd.DataFrame(out)
