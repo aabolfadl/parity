@@ -97,14 +97,17 @@ parity gate bundle golden.parquet -o bundle/ \
 from parity import gate
 
 bundle = gate.bundle_from_table(
-    golden_df,                       # features, plus the label and id columns
+    golden_df,  # features, plus the label and id columns
     scores=model.predict_proba(golden_df[features])[:, 1],
     thresholds={"fixed": 0.5, "cost": 0.149, "budget": 0.408},
-    features=features, label="is_fraud", row_id="txn_id",
-    cost_ratio=5.0, expected_outputs=2,
+    features=features,
+    label="is_fraud",
+    row_id="txn_id",
+    cost_ratio=5.0,
+    expected_outputs=2,
 )
 gate.write_bundle(bundle, "bundle/")
-gate.log_bundle(bundle)              # or: into the active MLflow run, under fidelity/
+gate.log_bundle(bundle)  # or: into the active MLflow run, under fidelity/
 ```
 
 `gate.Bundle(row_ids=..., X=..., reference=..., feature_names=..., thresholds=..., labels=...,
@@ -170,8 +173,12 @@ cost-optimal threshold are not, and the cost rises by 75%.
 From Python:
 
 ```python
-report = gate.check(gate.load_bundle("bundle/"), "http://fraud.example.com", "fraud",
-                    tolerance=gate.Tolerance(max_flips=0))
+report = gate.check(
+    gate.load_bundle("bundle/"),
+    "http://fraud.example.com",
+    "fraud",
+    tolerance=gate.Tolerance(max_flips=0),
+)
 report.passed, report.rows_changed, report.operating_points["cost"].flips
 print(report.to_markdown())
 ```
