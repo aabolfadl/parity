@@ -19,17 +19,75 @@ parity replays a fixed validation set through every path a model can take to pro
 - upstream KServe runtimes and Canonical's rebuilt runtime rocks;
 - the V1 and V2 protocols.
 
-It reports where decisions differ, why, and what that would cost. It will ship the check as a
-Kubeflow Pipelines gate that runs before a model is promoted.
+It reports where decisions differ, why, and what that would cost. It ships the check as a
+**fidelity gate**: a command, a Python API and Kubeflow Pipelines components that stop a model's
+promotion when the deployed model would decide differently from the one that was validated.
 
-> **Status: week 4 of 7.** The full RQ1 matrix has run: 1,150 served runs and 12.9 million
-> replayed predictions, from containers (KServe's upstream images and Canonical's rocks; V1, V2
-> and gRPC; batch sizes 32 and 1) and from InferenceServices on Charmed Kubeflow 1.11 (KServe's
-> servers, MLServer, huggingfaceserver). RQ2 has walked every divergent run to its cause, inside
-> the image that served it: [results/rq2/](results/rq2/tables.md). Next: RQ3 and the gate, then
-> the preprint (arXiv, 28 December 2026). See the [roadmap](#roadmap).
+> **Status: week 5 of 7.** The full RQ1 matrix (1,150 served runs, 12.9 million replayed
+> predictions) and RQ2's root causes are done. Week 5 priced every divergence at the operating
+> points ([RQ3](results/rq3/tables.md)), scored the gate against the checks teams run on 1,096
+> serving faults ([RQ4](results/rq4/tables.md)), ran the gate in a pipeline on Charmed Kubeflow
+> 1.11 ([three deployments, two blocked](results/rq4/ckf-gated-deploy.md)), and checked the
+> whole corpus on KServe v0.22.0-rc1 before Charmed Kubeflow moves to it
+> ([all 30 models pass](results/upgrade/README.md)). Next: the preprint (arXiv, 28 December
+> 2026) and v0.1. See the [roadmap](#roadmap).
 
-## Quick start
+## The gate
+
+A validation step that has chosen its thresholds writes a **bundle**: its golden rows, the
+validated scores and the frozen operating points. A gate replays the bundle through the deployed
+endpoint and compares *decisions*, at every operating point, row by row. It needs neither the
+model nor its libraries.
+
+```bash
+pip install "serving-parity @ https://github.com/aabolfadl/parity/archive/main.tar.gz"   # PyPI with v0.1
+```
+
+```python
+from parity import gate
+
+bundle = gate.Bundle(row_ids=ids, X=X_golden, reference=scores, feature_names=columns,
+                     thresholds={"fixed": 0.5, "cost": 0.149, "budget": 0.408},
+                     labels=y_golden, cost_ratio=5.0, expected_outputs=2)
+gate.write_bundle(bundle, "bundle/")   # or gate.log_bundle(bundle): MLflow, under fidelity/
+```
+
+```bash
+parity gate check --bundle bundle/ --url http://adult-lr.example --model-name adult-lr
+# exits 1 if any golden row would not get the validated decision; --output predict_proba for MLServer
+```
+
+What it prints for the same Adult model deployed with the runtime's defaults on Charmed Kubeflow
+(labels: every decision at 0.5 is right, and a quarter of the rows at the cost threshold are not):
+
+```
+Fidelity gate: **FAIL**. 5,000 golden rows, 5,000 answered, 0 refused; 1,233 would not get the validated decision.
+
+| operating point | threshold | decisions flipped | alerts (validated → served) | alert churn | cost, FP + r·FN (validated → served) |
+|---|---|---|---|---|---|
+| fixed | 0.5 | 0 | 951 → 951 | 0.0% | 2,725 → 2,725 (r = 5) |
+| cost | 0.14947 | 1,233 | 2,184 → 951 | 56.5% | 1,558 → 2,725 (r = 5) |
+| budget | 0.408218 | 222 | 1,173 → 951 | 18.9% | 2,341 → 2,725 (r = 5) |
+```
+
+**In a pipeline.** [`pipelines/fidelity_gate.yaml`](pipelines/fidelity_gate.yaml) and
+[`pipelines/require_fidelity.yaml`](pipelines/require_fidelity.yaml) are KFP v2 components
+(load them with `kfp.components.load_component_from_url`). The gate step always succeeds and
+returns `passed` with a Markdown report and metrics, because KFP keeps no artifacts from a failed
+step; `require_fidelity` then fails the run. [`pipelines/gated_deploy.yaml`](pipelines/gated_deploy.yaml)
+is a complete example for Charmed Kubeflow: train, validate, log model and bundle to MLflow,
+deploy an InferenceService, gate it, and set an MLflow alias only if it passed
+([source](pipelines/pipeline.py), [the runs](results/rq4/ckf-gated-deploy.md)).
+
+**Before a new server image ships.** `parity gate image <image>` serves every corpus model the
+image's runtime handles, the way the charm's ServingRuntime runs the pod, and gates each one: a
+check a rock's CI can run on every build.
+
+```bash
+parity gate image docker.io/kserve/sklearnserver:v0.22.0-rc1   # 18 of 18 models pass
+```
+
+## Quick start (the study)
 
 ```bash
 uv sync                                    # Python 3.11, versions pinned to the KServe 0.17 runtimes
@@ -39,6 +97,8 @@ uv run parity serve -d credit-g            # replay through KServe's servers in 
 uv run parity compare                      # compare every served run with the reference; write tables
 uv run parity triage                       # walk every divergent run to its cause, inside its image
 uv run parity repro -p <path> -d credit-g -m lr --check   # one row, one request, one script
+uv run parity consequence                  # RQ3: alerts, churn and cost at every operating point
+uv run parity faults --inject              # RQ4: the gate and the usual checks on serving faults
 ```
 
 `parity corpus build` with no `-d` builds all six tabular datasets (about 6 minutes on a
@@ -309,6 +369,71 @@ uv run --extra text parity triage --text --where pod -n <profile> --cpu 4
 uv run parity triage-report             # writes results/rq2/
 ```
 
+## Consequence (RQ3, week 5)
+
+Every recorded tabular run (1,132), judged by the gate itself at the operating points frozen on
+the calibration split: alerts added and lost, alert churn, and the cost FP + 5·FN on the golden
+labels. Then the cost-optimal threshold is chosen again for cost ratios 1, 2, 5, 10 and 20, and
+every run judged at each ([tables](results/rq3/tables.md), `parity consequence`).
+
+- **The threshold a team runs at decides what a fault costs.** Labels instead of scores change
+  1,892 decisions at 0.5 (1,852 of them a forest's exact 0.5, which `predict()` sends to class 0;
+  40 from V1 null in the same runs) and 263,214 at the cost-optimal threshold;
+  MLServer's logistic regression changes none at 0.5 and 5,178 at the cost threshold, 13,900 at
+  r = 20. A smoke test at 0.5 sees nothing in either case.
+- **A small score shift, a large alert change: KONTOGRAPH, reproduced on public data.** On
+  creditcard-fraud, labels move the mean HGB score by 1.3e-4 and change 13.6% of the alerts at
+  the budget (KONTOGRAPH: 7.4e-8 and 12%); MLServer's LR moves it by 4.9e-4 and changes 15.5%.
+- **Not every difference matters.** An FP32 tensor moves scores in 206 runs and changes no
+  decision at any threshold or ratio; the forests' thread jitter changes none either.
+- **A refusal is a silent miss for a client that fails open.** The NaN token and MLflow's FP32
+  refusal lose every alert in the refused bodies: cost up 51% to 127% (median) at the three
+  points.
+
+## The gate against the usual checks (RQ4, week 5)
+
+1,096 fault instances: the 1,036 recorded runs, each classed by the fault a team would name, and
+60 injected here through the 0.17.0 servers (the two most correlated numeric features swapped in
+the request; a retrain with another seed on 90% of the rows deployed in place of the validated
+model). Each is judged by a smoke test, schema validation, MAE at three tolerances, an exact score
+match, and the gate ([tables](results/rq4/tables.md), `parity faults`).
+
+| check | catches (of 564 faults that change a decision) | false alarms (of 532 that change none) |
+|---|---|---|
+| smoke: the first row is answered | 92 (16%) | 0 |
+| schema: the expected outputs, finite | 464 (82%) | 0 |
+| MAE ≤ 1e-2 | 471 (84%) | 0 |
+| MAE ≤ 1e-3 | 489 (87%) | 0 |
+| MAE ≤ 1e-4 | 560 (99%) | 0 |
+| exact score match | 564 (100%) | 115 (22%) |
+| **the gate** | **564 (100%)** | **0** |
+
+The gate's 100% is by definition: a fault that changes a decision on the golden set fails it. What
+the table measures is everyone else. A smoke test catches only refusals and unloadable models.
+Schema validation misses every fault that keeps the output's shape (MLServer, V1 null, the swap,
+the retrain). MAE at the usual tolerances misses 13 to 16%, most of them on creditcard-fraud,
+where scores are near zero and the mean says nothing about the alerts. A tolerance tight enough to
+catch 99% works on this corpus because no harmless change here moves the mean score by more than
+1e-4; nothing guarantees that elsewhere, and the gate needs no tolerance at all. An exact match
+needs none either, and fails one harmless deployment in five.
+
+What the gate does need is a golden set that holds a changed row. A fault that changes F of N rows
+is in a uniform m-row golden set with probability 1 − C(N−F, m)/C(N, m): a median 15 to 446 rows
+reach 95% per fault class, but the creditcard-fraud cases that change 3 to 12 rows of 56,962 need
+up to 36,000. For rare-positive data, a golden set should be drawn around the decision boundary,
+not uniformly; that is the next change to the bundle.
+
+**On Charmed Kubeflow 1.11** ([the runs](results/rq4/ckf-gated-deploy.md)) the same validated
+model was deployed three ways by `pipelines/gated_deploy.yaml`. All three InferenceServices became
+Ready and answered every row. The gate promoted the faithful one (`PREDICT_PROBA=true`) and
+blocked the runtime's default (1,233 of 5,000 rows decided differently, cost +75%) and
+`protocolVersion: v2`, where Charmed Kubeflow picks MLServer 1.5.0 (745 rows, cost +20%).
+Neither blocked deployment changes a decision at 0.5.
+
+**Before KServe 0.22** ([results](results/upgrade/README.md)): the corpus on the v0.22.0-rc1
+servers, gated model by model. They keep scikit-learn 1.5.2, XGBoost 2.1.4 and LightGBM 4.6.0
+and move NumPy (2.4.6), SciPy (1.17.1) and OpenBLAS (0.3.31); all 30 models pass, as on 0.17.0.
+
 ## Roadmap
 
 | Week | Work |
@@ -317,7 +442,7 @@ uv run parity triage-report             # writes results/rq2/
 | W2 (23-29 Nov) | Container harness: upstream `sklearnserver` / `xgbserver` / `lgbserver` and Canonical's rocks vs the reference over V1 and V2 REST; first comparison tables; design doc. **Done** |
 | W3 (30 Nov-6 Dec) | `InferenceService` path on Charmed Kubeflow; MLServer, `huggingfaceserver`, gRPC, batch sizes; the full RQ1 matrix. **Done** |
 | W4 (7-13 Dec) | RQ2: ablate every divergence to a root cause (`parity triage`, `parity repro`); issues upstream; the serving-fidelity UAT proposal. **Done** |
-| W5 (14-20 Dec) | RQ3: decision flips and cost at operating points; RQ4: the KFP fidelity gate and fault injection |
+| W5 (14-20 Dec) | RQ3: decision flips, alert churn and cost at operating points; RQ4: the gate against the usual checks on 1,096 faults, the KFP components on Charmed Kubeflow, KServe v0.22.0-rc1 checked. **Done** |
 | W6-W7 | Paper, v0.1 release, arXiv on 28 December |
 
 ## Development
@@ -328,7 +453,13 @@ uv run pytest              # includes a lossless round-trip test for every model
 docker pull docker.io/kserve/sklearnserver:v0.17.0
 uv run pytest -m docker    # end to end through a real sklearnserver (skipped without the image)
 uv run ruff check . && uv run ruff format --check . && uv run pyright
+uv run --no-project --with "kfp[kubernetes]==2.16.1" python pipelines/pipeline.py --check
 ```
+
+The gate needs only the core install (NumPy, pandas, pyarrow, pydantic, requests, typer); the
+study's libraries (MLflow, scikit-learn, XGBoost, LightGBM, gRPC) are the `research` extra, which
+`uv sync` installs. kfp is not a dependency: its protobuf pin conflicts with the gRPC stubs', and
+the components import parity only inside the pod.
 
 ## Licence
 
