@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use parity, please cite it as below."
+title: "parity: decision-level differential testing of model serving"
+type: software
+authors:
+  - family-names: Abolfadl
+    given-names: Ahmed
+    affiliation: "German University in Cairo"
+version: 0.1.0
+date-released: 2026-12-14
+license: Apache-2.0
+repository-code: "https://github.com/aabolfadl/parity"
+url: "https://github.com/aabolfadl/parity"
+abstract: >-
+  A fidelity gate for model serving: it replays a validated golden set through a deployed
+  KServe endpoint and fails if any decision differs from the validated one at any frozen
+  operating point. Includes the study of KServe serving paths on Charmed Kubeflow it came from.
+keywords:
+  - model serving
+  - kserve
+  - kubeflow
+  - mlops
+  - differential testing
