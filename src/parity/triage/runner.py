@@ -471,12 +471,17 @@ def _call(entry, X, method):
         if method == "decision":
             return np.asarray(model.decision_function(X))
         raise ValueError(f"unknown method {method!r} for scikit-learn")
-    if kind == "xgb":
-        import xgboost as xgb
+    if kind in ("xgb", "lgb"):
+        if kind == "xgb":
+            import xgboost as xgb
 
-        return np.asarray(model.predict(xgb.DMatrix(X, nthread=1)))
-    if kind == "lgb":
-        return np.asarray(model.predict(X))
+            score = np.asarray(model.predict(xgb.DMatrix(X, nthread=1)))
+        else:
+            score = np.asarray(model.predict(X))
+        if method == "predict":
+            # XGBClassifier.predict and LGBMClassifier.predict on a binary model: P(positive) > 0.5
+            return (score > 0.5).astype(np.float64)
+        return score
     if kind == "pyfunc":
         if method != "predict":
             raise ValueError("an MLflow pyfunc model only predicts")

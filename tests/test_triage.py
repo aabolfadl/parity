@@ -133,6 +133,15 @@ def test_a_step_on_a_model_that_did_not_load_fails_with_the_load_error(tmp_path:
     assert (res.error("s") or "").startswith("EOFError")
 
 
+def test_booster_labels_follow_the_classifiers_rule() -> None:
+    class Booster:
+        def predict(self, X: np.ndarray) -> np.ndarray:
+            return np.array([0.2, 0.5, 0.5000001, 0.9])
+
+    labels = runner._call({"model": Booster(), "kind": "lgb"}, np.zeros((4, 1)), "predict")
+    assert labels.tolist() == [0.0, 0.0, 1.0, 1.0]  # a tie at 0.5 is the negative class
+
+
 def test_a_refused_body_scores_as_failed_rows(model_dir: Path) -> None:
     X = np.random.default_rng(2).normal(size=(5, 3))
     req = executors.Request()

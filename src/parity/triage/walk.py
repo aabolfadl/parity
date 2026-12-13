@@ -143,10 +143,10 @@ def plan_for(
         method = "predict" if label else "proba"
     elif flavor == "xgboost":
         plain = {"loader": "xgb-booster", "file": model_file, "overrides": {"nthread": 1}}
-        method = "native"
+        method = "predict" if label else "native"  # MLServer's predict returns labels
     else:
         plain = {"loader": "lgb-booster", "file": model_file, "overrides": {"num_threads": 1}}
-        method = "native"
+        method = "predict" if label else "native"
     if path.server == "mlserver":
         loader = {
             "sklearn": "mlserver-sklearn",
