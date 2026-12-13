@@ -290,7 +290,8 @@ class Bundle:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
-def write_bundle(bundle: Bundle, directory: Path) -> Path:
+def write_bundle(bundle: Bundle, directory: str | Path) -> Path:
+    directory = Path(directory)  # a pipeline's artifact path is a string
     directory.mkdir(parents=True, exist_ok=True)
     golden = pd.DataFrame(bundle.X, columns=pd.Index(bundle.feature_names))
     golden.insert(0, "row_id", bundle.row_ids)
@@ -314,7 +315,8 @@ def write_bundle(bundle: Bundle, directory: Path) -> Path:
     return directory
 
 
-def load_bundle(directory: Path) -> Bundle:
+def load_bundle(directory: str | Path) -> Bundle:
+    directory = Path(directory)
     spec = json.loads((directory / "fidelity.json").read_text())
     if spec.get("version") != BUNDLE_VERSION:
         found = spec.get("version")

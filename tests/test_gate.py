@@ -87,7 +87,8 @@ def test_a_bundle_round_trips(tmp_path: Path) -> None:
         expected_outputs=2,
         cost_ratio=5.0,
     )
-    back = gate.load_bundle(gate.write_bundle(b, tmp_path / "b"))
+    gate.write_bundle(b, str(tmp_path / "b"))  # a pipeline artifact path is a string
+    back = gate.load_bundle(str(tmp_path / "b"))
     assert back.row_ids.tolist() == [7, 3, 5]
     np.testing.assert_array_equal(back.X, b.X)
     np.testing.assert_array_equal(back.reference, b.reference)
