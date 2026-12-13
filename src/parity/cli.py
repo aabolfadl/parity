@@ -520,6 +520,30 @@ def repro_cmd(
     console.print(f"Reproduction: [cyan]{target / 'repro.sh'}[/]")
 
 
+@app.command("consequence")
+def consequence_cmd(
+    corpus_path: CorpusOpt = DEFAULT_CORPUS,
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    triage: Annotated[
+        Path, typer.Option(help="RQ2's triage table, for the cause of each run.")
+    ] = Path("results/rq2/triage.csv"),
+    out: Annotated[Path, typer.Option(help="Where the tables go.")] = Path("results/rq3"),
+) -> None:
+    """RQ3: price every recorded run at the operating points (alerts, cost, cost-ratio sweep)."""
+    import pandas as pd
+
+    from parity import consequence
+
+    ws = Workspace(workdir)
+    ws.init()
+    causes = pd.read_csv(triage) if triage.exists() else None
+    frame = consequence.run(
+        ws, load_corpus(corpus_path), triage=causes, progress=lambda k: console.print(k)
+    )
+    path = consequence.write(frame, out)
+    console.print(f"Tables: [cyan]{path}[/]")
+
+
 @gate_app.command("bundle")
 def gate_bundle_cmd(
     dataset: Annotated[str, typer.Option("--dataset", "-d", help="The dataset.")],
