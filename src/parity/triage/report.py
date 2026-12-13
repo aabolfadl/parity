@@ -35,7 +35,12 @@ def _first_line(text: str | None) -> str:
 
 
 def _what(error: str | None) -> str:
-    """An error's type and first clause: ``InvalidInput: Unrecognized request format``."""
+    """An error's type and first clause: ``InvalidInput: Unrecognized request format``.
+    MLflow's schema errors print the input first and the reason last, after ``Error:``."""
+    if error and "Failed to enforce schema" in error and "Error: " in error:
+        kind = error.split(":", 1)[0]
+        reason = error.rsplit("Error: ", 1)[1].strip().splitlines()[0][:110]
+        return f"{kind}: {reason}"
     return ":".join(_first_line(error).split(":")[:2])
 
 
@@ -51,7 +56,10 @@ def case(r: dict[str, Any]) -> str:
         return "none"
     if cause == "transport":
         if "error" in step:
-            return f"transport: the server refuses the body ({_what(step['error'])})"
+            why = _what(step["error"])
+            if (r.get("decoded") or {}).get("ok"):
+                return f"transport: the model refuses what the server decoded ({why})"
+            return f"transport: the server refuses the body ({why})"
         if r.get("wire", "").endswith("fp32"):
             return "transport: an FP32 tensor rounds every feature"
         kinds = (r.get("decoded") or {}).get("object_kinds") or []

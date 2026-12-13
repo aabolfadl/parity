@@ -595,6 +595,13 @@ OPS = {
 # entry point
 
 
+def _clip(text, head=600, tail=1200):
+    """A long message's start and end: MLflow puts the reason after a dump of the input."""
+    if len(text) <= head + tail:
+        return text
+    return f"{text[:head]} [...] {text[-tail:]}"
+
+
 def run(header, blobs):
     """Run every operation; one that fails records its error and the rest still run."""
     state = {
@@ -616,7 +623,7 @@ def run(header, blobs):
                 raise
             results[key] = {
                 "ok": False,
-                "error": f"{type(e).__name__}: {e}"[:2000],
+                "error": _clip(f"{type(e).__name__}: {e}"),
                 "traceback": traceback.format_exc()[-4000:],
             }
     send = [k for k in header.get("return", state["outputs"]) if k in state["arrays"]]
