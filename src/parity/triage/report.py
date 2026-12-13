@@ -59,7 +59,7 @@ def case(r: dict[str, Any]) -> str:
             why = _what(step["error"])
             if (r.get("decoded") or {}).get("ok"):
                 return f"transport: the model refuses what the server decoded ({why})"
-            return f"transport: the server refuses the body ({why})"
+            return f"transport: the server refuses every body ({why})"
         decoded = r.get("decoded") or {}
         if decoded.get("rows_failed"):
             why = _what(decoded.get("error"))
@@ -194,20 +194,21 @@ def _count(values: pd.Series) -> int:
 
 def _walk(r: dict[str, Any]) -> str:
     lines = [
-        "| step | rows changed | max ULP | decisions flipped (vs reference) | |",
-        "|---|---|---|---|---|",
+        "| step | rows changed | rows failed | max ULP | decisions flipped (vs reference) | |",
+        "|---|---|---|---|---|---|",
     ]
     for name in STEPS:
         s = r["steps"].get(name)
         if s is None:
             continue
         if "error" in s:
-            lines.append(f"| {name} | - | - | - | **fails**: `{_first_line(s['error'])}` |")
+            lines.append(f"| {name} | - | all | - | - | **fails**: `{_first_line(s['error'])}` |")
             continue
         flips = ", ".join(f"{k} {v}" for k, v in s["flips"].items())
         mark = "noise" if s.get("noise") else ("**cause**" if name == r["cause"] else "")
         ulp = "-" if "labels" in s["flips"] else _ulp(s["max_ulp"])  # labels have no ULP
-        lines.append(f"| {name} | {s['rows_changed']:,} | {ulp} | {flips} | {mark} |")
+        failed = s.get("rows_failed", 0)
+        lines.append(f"| {name} | {s['rows_changed']:,} | {failed:,} | {ulp} | {flips} | {mark} |")
     return "\n".join(lines)
 
 
