@@ -16,3 +16,10 @@ Figure 1 reads one served run and its reference from `artifacts/` (`parity corpu
 
 `IEEEtran.cls` and `IEEEtran.bst` are the unmodified CTAN release (V1.8b), here so the paper builds
 without TeX Live's `publishers` collection.
+
+The arXiv source (arXiv runs no BibTeX, so it takes the `.bbl`):
+
+```bash
+cd paper && latexmk -pdf main.tex
+tar czf arxiv.tar.gz main.tex main.bbl IEEEtran.cls figures/*.pdf
+```
