@@ -303,28 +303,120 @@ results above:
 
 ## 7. Consequence (RQ3)
 
-For every divergent run and every injected fault: decisions flipped at each operating point, the
-change in alert volume, and the change in cost at the dataset's cost ratio (`r = 5`, varied from 1
-to 20 as a sensitivity analysis). creditcard-fraud carries the KONTOGRAPH comparison: 0.17%
-positives, alert-budget decisions, and the most float-sensitive inputs. Its golden set is the whole
-test split, so the budget analysis has about 98 positives to work with.
+Built as [`consequence.py`](../src/parity/consequence.py) (`parity consequence`). Every recorded
+tabular run is judged by the gate itself (§8): the gate's report on that run *is* the RQ3 row, so
+the numbers are the ones a gate in front of that deployment would have printed. Per run and
+operating point: decisions changed on answered rows, rows refused (a refused row raises no alert,
+as a client that fails open would treat it), alerts added and lost, **alert churn** ((added +
+lost) / validated alerts, KONTOGRAPH's measure), and the cost FP + r·FN on the golden labels.
+
+**The cost ratio.** r = 5 is documented for credit-g only and assumed elsewhere. The cost-optimal
+threshold is therefore chosen again on the calibration split for r in 1, 2, 5, 10, 20, and every
+run judged at each. The calibration split is rebuilt from the pinned data and seed, and must give
+the frozen cost and budget thresholds exactly before it is used (it does, for all 30 models), so
+the sweep cannot quietly judge against different numbers.
+
+**Faults, not paths.** Runs are grouped into the fault a team would name, first match wins:
+the runtime can't load the model; the server or model refuses the request; labels instead of
+scores; MLServer's scikit-learn 1.4.1 serves the model; V1 null into an imputer; an FP32 tensor;
+one row per request; no fault. A run with two faults is counted once, under the one that dominates
+what it serves.
+
+### Results (W5)
+
+[results/rq3/](../results/rq3/tables.md), 1,132 runs.
+
+- *The operating point decides the consequence.* Labels instead of scores change 1,892 decisions at
+  0.5 and 263,214 at the cost-optimal threshold. MLServer's LR (sigmoid(2d), §6) preserves the 0.5
+  boundary exactly and changes 5,178 decisions at the cost threshold. Its consequence grows with
+  r: 362 at r = 1, 13,900 at r = 20. A fault's cost is a property of the fault *and* the threshold,
+  so a check at 0.5 is not a check.
+- *KONTOGRAPH on public data.* On creditcard-fraud at the alert budget, labels move the mean HGB
+  score by 1.3e-4 and change 13.6% of the alerts (0.021% of the decisions); MLServer's LR moves it
+  by 4.9e-4 and changes 15.5%. KONTOGRAPH's ONNX export: 7.4e-8, 12% and 0.26%. The shape is the
+  same: on rare-positive data the mean is set by the negatives, and the alerts sit in the tail.
+- *Harmless differences exist.* FP32 tensors move scores in 206 runs and change no decision at any
+  threshold or ratio. Forest jitter changes none either. A decision-level check passes them; an
+  exact score check does not (§8).
+- *Refusals cost the most.* A refused batch (the NaN token, the MLflow runtime's FP32 refusal) raises
+  no alert for its rows. For a client that fails open, the median cost of the 56 refusing runs rises
+  by 51%, 127% and 83% at the fixed, cost and budget points.
 
 ## 8. The gate (RQ4)
 
-A KFP v2 component, `fidelity_gate(model_uri, golden_set, isvc, thresholds, tolerance)`, sends the
-golden set to a candidate InferenceService, compares decisions with the reference using this
-comparator, logs the report to MLflow, and fails the pipeline if disagreement exceeds the tolerance.
+Built as [`gate.py`](../src/parity/gate.py), with [`bundles.py`](../src/parity/bundles.py) for the
+corpus, [`faults.py`](../src/parity/faults.py) for RQ4 and
+[`imagecheck.py`](../src/parity/imagecheck.py) for server images.
 
-**Fault classes**: every configuration factor in §4.2 (`predict` instead of `predict_proba`, FP32,
-the `NaN` token), the transport divergence found in §6 (`null` over V1 into a pipeline with an
-imputer), library-version skew between training and serving, permuted feature order, a changed
-truncation length (text), and an artifact the server can't load (the compatibility probes:
-[`compat.py`](../src/parity/serving/compat.py)).
+**The bundle.** What a gate needs from validation time, and nothing else: the golden rows (ids,
+features, labels when known), the validated scores, the frozen thresholds, the cost ratio, the
+positive class's column and the number of outputs a faithful answer has. Written as two Parquet
+files and a JSON document (`gate.write_bundle`), or logged to the MLflow run next to the model
+under `fidelity/` (`gate.log_bundle`). The gate never loads the model, so it runs without the
+model's libraries: the core install is NumPy, pandas, pyarrow, pydantic, requests and typer.
 
-**Baselines**: what teams check today. A smoke test (the server answers), schema validation (shape
-and dtype), and a mean-absolute-error tolerance on scores. RQ4 reports, per fault, which checks
-catch it. The expected story is that MAE misses decision flips that happen at small score
-movements, and that the smoke test misses everything except unloadable artifacts.
+**The check.** `gate.check` replays the golden set through the endpoint (V1 or V2 REST, named V2
+outputs for MLServer, any headers) and `gate.evaluate` judges it. The verdict is the decision
+check: every row answered and every decision the validated one, at every operating point (a
+tolerance in flips or refused rows is available and off by default). The report also carries the
+baseline checks, the score summary (rows moved, max and mean |Δ|, the mean shift), per-point alerts,
+churn and cost, and `rows_changed`: the rows that would not get the validated decision.
+
+**Where it runs.** `parity gate check` (exit status 1 on FAIL); the KFP components
+`fidelity_gate` and `require_fidelity` ([`pipelines/`](../pipelines/pipeline.py)); `parity gate
+image`, which gates every corpus model on a server image the way the charm's ServingRuntime runs
+it. The KFP gate step always succeeds and returns `passed`, because KFP uploads no artifacts from a
+failed step and the report matters most on a failure; `require_fidelity` fails the run after it.
+The design's original signature (`fidelity_gate(model_uri, golden_set, isvc, thresholds,
+tolerance)`) became a bundle, an endpoint and a tolerance: the bundle carries the golden set and
+thresholds, and the model URI is not needed.
+
+**Fault classes.** The recorded runs, classed as in §7: labels instead of scores, FP32, the NaN
+token and the MLflow runtime's refusal, V1 null into an imputer, version skew (MLServer's
+scikit-learn 1.4.1), an unloadable artifact; the faithful runs are the controls. Two more are
+injected through the 0.17.0 servers: *permuted*, the two most correlated numeric features swapped
+in the request (chosen from the data, not from the outcome: the mix-up a score check is least
+likely to see), and *stale*, the same family retrained with another seed on 90% of the training
+rows and deployed in place of the validated model. The changed truncation length for text is not
+covered: the gate is tabular for now.
+
+**Baselines.** A smoke test (the first golden row is answered), schema validation (the expected
+number of finite outputs: what the deployment was asked for), MAE at 1e-2, 1e-3 and 1e-4 (every
+row answered and mean |Δ| within the tolerance), and an exact score match. A check *catches* a
+fault when it fails it; failing a fault that changes no decision is a false alarm.
+
+**What is not circular.** On its own golden set the gate catches every fault that changes a
+decision, by definition. Two things are measured instead: what the baselines do on the same
+instances, and how large a golden set the gate needs. A fault that changes F of N rows is in a
+uniform m-row golden set with probability 1 − C(N−F, m)/C(N, m), computed exactly.
+
+### Results (W5)
+
+[results/rq4/](../results/rq4/tables.md), 1,096 instances (1,036 recorded, 60 injected).
+
+- Of the 564 that change a decision: smoke 16%, schema 82%, MAE 84% / 87% / 99% at 1e-2 / 1e-3 /
+  1e-4, exact match 100%, the gate 100%. Of the 532 that change none: exact match fails 22%
+  (FP32, jitter); no other check fails any.
+- A mean averages a few changed rows into many unchanged ones. 76 of the 93 misses by MAE at 1e-2
+  are on creditcard-fraud, where labels, a swap or a retrain move the mean by a median of 6e-4.
+  The 1e-4 tolerance that catches 99% works because no harmless change in this corpus moves the
+  mean by more; nothing makes that true in general, and the gate needs no tolerance.
+- Schema validation misses every fault that keeps the output's shape: MLServer, V1 null, the swap
+  and the retrain (0 of 76).
+- Golden set size: the median instance is caught with 95% probability by 15 to 446 uniform rows,
+  depending on the fault; the rare-positive instances that change 3 to 12 of 56,962 rows need up
+  to 36,000. For such data the bundle should be drawn around the decision boundary (all validated
+  alerts, rows near each threshold) rather than uniformly. That is the next change to the bundle.
+
+**On Charmed Kubeflow 1.11** ([the runs](../results/rq4/ckf-gated-deploy.md)): `gated_deploy`
+trained one model and deployed it three ways. All three InferenceServices became Ready and answered
+every row. The gate promoted `PREDICT_PROBA=true`, blocked the runtime's default (1,233 of 5,000
+rows, cost +75%) and blocked `protocolVersion: v2` (MLServer 1.5.0: 745 rows, cost +20%). None of
+the three changes a decision at 0.5.
+
+**Server images** ([results/upgrade/](../results/upgrade/README.md)): the corpus gated on the
+KServe v0.22.0-rc1 servers before Charmed Kubeflow moves to them. All 30 models pass, as on
+0.17.0; the new NumPy, SciPy and OpenBLAS change no score.
 
 ## 9. Provenance
 
@@ -357,7 +449,13 @@ reproduce it fails.
 - *What counts as a divergence* is a choice (§2.3). The tier split keeps implementation and
   configuration apart, and the raw counts for both are published.
 - *Operating points.* The cost ratio is published only for credit-g and assumed elsewhere, so RQ3
-  varies it.
+  varies it from 1 to 20.
+- *Injected faults.* The permutation swaps the two most correlated numeric features, the retrain
+  uses one other seed and 90% of the rows: one plausible instance of each fault per model, not a
+  distribution of them. The fault rates in RQ4 are rates over this corpus's instances, not over
+  faults in the wild.
+- *The gate's catch rate* is 100% by definition on its own golden set; RQ4's evidence is the
+  baselines' behaviour on the same instances and the golden-set size analysis.
 
 **External.**
 - *Corpus.* Tabular binary classification and two text classifiers, on CPU only. No images, no
@@ -380,5 +478,5 @@ confirmed by an in-process reproduction, not by a rate.
 | W2 | Container harness; upstream images and rocks vs the reference; first tables; this document | done: [results/serving/](../results/serving/) |
 | W3 | InferenceService path on Charmed Kubeflow; MLServer, huggingfaceserver, gRPC, batch sizes; the full RQ1 matrix | done: [results/serving/](../results/serving/) |
 | W4 | RQ2 triage of every divergence; issues upstream; the serving-fidelity UAT proposal | done: [results/rq2/](../results/rq2/); filed: [kserve/kserve#6874](https://github.com/kserve/kserve/issues/6874), [#6875](https://github.com/kserve/kserve/issues/6875), [kserve-rocks#369](https://github.com/canonical/kserve-rocks/issues/369), [#370](https://github.com/canonical/kserve-rocks/issues/370), a [correction on kserve-operators#879](https://github.com/canonical/kserve-operators/issues/879#issuecomment-7678102403); UAT proposal [charmed-kubeflow-uats#349](https://github.com/canonical/charmed-kubeflow-uats/issues/349) |
-| W5 | RQ3; RQ4 gate and fault injection | |
+| W5 | RQ3; RQ4 gate and fault injection; the gate as a product (CLI, KFP components, image check); KServe v0.22.0-rc1 | done: [results/rq3/](../results/rq3/tables.md), [results/rq4/](../results/rq4/tables.md), [Charmed Kubeflow runs](../results/rq4/ckf-gated-deploy.md), [results/upgrade/](../results/upgrade/README.md) |
 | W6-W7 | Paper, v0.1, arXiv (28 December 2026) | |
