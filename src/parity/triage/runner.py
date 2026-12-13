@@ -637,28 +637,30 @@ def op_hf_logits(state, op):
 
 
 def op_hf_serve(state, op):
-    """huggingfaceserver's HuggingfaceEncoderModel, built the way its __main__ builds it, called
-    in process on V1 bodies; the raw logits it returns (``--return_raw_logits``)."""
+    """huggingfaceserver's model, built by the server's own ``load_model()`` from the arguments
+    the pod got (``__main__`` parses ``sys.argv`` when it is imported), then called in process
+    on V1 bodies. Building the model class by hand would miss what ``__main__`` sets, such as
+    ``do_lower_case=True``, which also strips accents in an uncased tokenizer."""
     import asyncio
+    import importlib
 
     import numpy as np
     import torch
-    from huggingfaceserver.encoder_model import HuggingfaceEncoderModel
-    from huggingfaceserver.task import infer_task_from_model_architecture
-    from transformers import AutoConfig
 
     directory = _model_dir(state, op)
-    config = AutoConfig.from_pretrained(directory)
-    model = HuggingfaceEncoderModel(
-        model_name=op.get("model_name", "m"),
-        model_id_or_path=directory,
-        task=infer_task_from_model_architecture(config),
-        model_config=config,
-        max_length=None,
-        dtype=torch.float32,
-        return_raw_logits=True,
-    )
-    model.load()
+    argv = [
+        "huggingfaceserver",
+        f"--model_name={op.get('model_name', 'm')}",
+        f"--model_dir={directory}",
+        *op.get("args", ["--return_raw_logits"]),
+    ]
+    saved = sys.argv
+    sys.argv = argv
+    try:
+        main = importlib.import_module("huggingfaceserver.__main__")
+        model = main.load_model()
+    finally:
+        sys.argv = saved
     rows = []
     for name in op["bodies"]:
         payload = json.loads(state["blobs"][name])
@@ -670,7 +672,12 @@ def op_hf_serve(state, op):
     logits = np.asarray(rows, dtype=np.float64)
     state["arrays"][op["id"]] = logits
     state["outputs"].append(op["id"])
-    return {"shape": list(logits.shape), "torch_threads": torch.get_num_threads()}
+    return {
+        "shape": list(logits.shape),
+        "torch_threads": torch.get_num_threads(),
+        "argv": argv[1:],
+        "model_class": type(model).__name__,
+    }
 
 
 OPS = {

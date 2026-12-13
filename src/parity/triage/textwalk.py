@@ -111,8 +111,15 @@ def run_text_walk(
     img.op("hf_load", id="m")
     img.op("hf_logits", id="environment", model="m", texts="texts", mode="joined", batch=batch)
     img.op("hf_logits", id="environment alone", model="m", texts="texts", mode="pair")
+    # The arguments the pod got: the runtime's (--model_name only) and the InferenceService's.
+    isvc = sidecar.get("isvc") or {}
+    args = ((isvc.get("spec") or {}).get("predictor") or {}).get("model", {}).get("args")
     img.op(
-        "hf_serve", id="server", bodies=names, model_name=sidecar.get("isvc", {}).get("name", "m")
+        "hf_serve",
+        id="server",
+        bodies=names,
+        model_name=isvc.get("name", "m"),
+        args=args or ["--return_raw_logits"],
     )
     in_image = image.run(img, timeout=7200)
 
