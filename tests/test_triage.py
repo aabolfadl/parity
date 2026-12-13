@@ -1,0 +1,150 @@
+"""Triage: the runner's wire format, the walk's attribution rules, and the rebuilt requests."""
+
+import io
+import json
+import subprocess
+from collections.abc import Mapping
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pytest
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+
+from parity.serving import protocol
+from parity.serving.proto import grpc_predict_v2_pb2 as pb
+from parity.serving.runtimes import RUNTIMES
+from parity.triage import executors, runner
+from parity.triage.walk import STEPS, Step, _attribute, request_bodies
+
+THRESHOLDS = {"fixed": 0.5, "cost": 0.3, "budget": 0.7}
+
+
+@pytest.fixture
+def model_dir(tmp_path: Path) -> Path:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = (X[:, 0] + rng.normal(size=200) > 0).astype(int)
+    pipe = make_pipeline(SimpleImputer(), LogisticRegression()).fit(X, y)
+    joblib.dump(pipe, tmp_path / "model.pkl")
+    return tmp_path
+
+
+def test_the_runner_scores_in_batches_and_reports_failures(model_dir: Path) -> None:
+    X = np.random.default_rng(1).normal(size=(10, 3))
+    req = executors.Request()
+    req.add_model_dir(model_dir, ["model.pkl"])
+    req.add_array("X", X)
+    req.op("env", id="env")
+    req.op("load", id="m", loader="pickle", file="model.pkl")
+    req.op("score", id="one", model="m", input="X", method="proba")
+    req.op("score", id="threes", model="m", input="X", method="proba", batch=3)
+    req.op("score", id="parts", model="m", input=["X", "X"], method="predict")
+    req.op("load", id="bad", loader="no-such-loader")
+    res = executors.HostExecutor().run(req)
+
+    expected = joblib.load(model_dir / "model.pkl").predict_proba(X)[:, 1]
+    assert np.array_equal(res.arrays["one"], expected)
+    assert res.arrays["threes"].shape == (10,)
+    assert res.arrays["parts"].shape == (20,)
+    assert res.results["env"]["python"]
+    assert not res.ok("bad") and "unknown loader" in (res.error("bad") or "")
+
+
+def test_a_response_is_found_after_whatever_libraries_printed() -> None:
+    header = {"results": {"x": {"ok": True}}, "blobs": [{"name": "a", "size": 0}]}
+    buf = io.BytesIO()
+    np.save(buf, np.arange(3.0))
+    header["blobs"][0]["size"] = len(buf.getvalue())
+    stdout = b"noise from a library\n" + runner.MARKER + json.dumps(header).encode() + b"\n"
+    res = executors._parse(stdout + buf.getvalue(), "", 0.0)
+    assert np.array_equal(res.arrays["a"], np.arange(3.0))
+
+
+def test_request_bodies_match_what_the_harness_encodes() -> None:
+    X = np.arange(10.0, dtype=np.float64).reshape(5, 2).astype(np.float64)
+    X[1, 0] = np.nan
+    v1 = protocol.RequestConfig.parse("v1", batch_size=2)
+    bodies = request_bodies(X, v1, "m", ())
+    assert len(bodies) == 3
+    assert bodies[0] == protocol.encode(X[:2], v1)
+    assert b"null" in bodies[0]
+    grpc = protocol.RequestConfig.parse("grpc-fp64", batch_size=5)
+    (body,) = request_bodies(X, grpc, "m", ())
+    message = pb.ModelInferRequest()
+    message.ParseFromString(body)
+    assert np.isnan(message.inputs[0].contents.fp64_contents[2])
+
+
+def _steps(values: Mapping[str, np.ndarray]) -> list[Step]:
+    return [Step(name, values.get(name)) for name in STEPS]
+
+
+def test_the_cause_is_the_step_that_flips_decisions() -> None:
+    ref = np.array([0.1, 0.45, 0.55, 0.9])
+    moved = np.array([0.1, 0.45, 0.25, 0.9])  # row 2 crosses 0.5 and 0.3
+    values = dict.fromkeys(STEPS[:4], ref) | dict.fromkeys(STEPS[4:], moved)
+    out = _attribute(_steps(values), [], ref, THRESHOLDS, False, "float64", 0, {})
+    assert out["cause"] == "transport"
+    assert out["contributors"] == ["transport"]
+    assert out["explained_in_process"]
+    assert out["steps"]["transport"]["flips"] == {"fixed": 1, "cost": 1, "budget": 0}
+
+
+def test_a_forest_jitter_within_its_floor_is_noise() -> None:
+    ref = np.array([0.1, 0.45, 0.55, 0.9])
+    one_ulp = np.nextafter(ref, 1.0)
+    other = np.nextafter(ref, 0.0)  # two jittered draws, 2 ULP apart
+    values = dict.fromkeys(("machine", "format", "batch"), ref)
+    values |= {"threads": one_ulp, "transport": other, "environment": one_ulp}
+    values |= {"server": other, "deployment": other}
+    out = _attribute(_steps(values), [], ref, THRESHOLDS, False, "float64", 1, {})
+    assert out["cause"] is None
+    assert out["contributors"] == []
+    assert all(out["steps"][n]["noise"] for n in ("threads", "transport", "server"))
+
+
+def test_a_step_that_fails_is_the_cause() -> None:
+    ref = np.array([0.2, 0.8])
+    steps = _steps(dict.fromkeys(STEPS[:5], ref))
+    steps[5] = Step("environment", None, "AttributeError: Can't get attribute '_RemainderColsList'")
+    out = _attribute(steps, [], ref, THRESHOLDS, False, "float64", 0, {})
+    assert out["cause"] == "environment"
+    assert "_RemainderColsList" in out["steps"]["environment"]["error"]
+    assert not out["explained_in_process"]
+
+
+def test_label_paths_compare_labels() -> None:
+    ref = np.array([0.0, 1.0, 1.0])
+    values = dict.fromkeys(STEPS[:-1], ref) | {"deployment": np.array([0.0, 0.0, 1.0])}
+    out = _attribute(_steps(values), [], ref, THRESHOLDS, True, "float64", 0, {})
+    assert out["cause"] == "deployment"
+    assert out["steps"]["deployment"]["flips"] == {"labels": 1}
+
+
+IMAGE = RUNTIMES["sklearnserver"].images["upstream"]
+
+
+def _image_present() -> bool:
+    proc = subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True, check=False)
+    return proc.returncode == 0
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(not _image_present(), reason=f"needs docker and {IMAGE} pulled")
+def test_kserve_decodes_a_v1_null_into_an_object_array(model_dir: Path) -> None:
+    X = np.array([[0.5, np.nan, 1.0], [0.1, 0.2, 0.3]])
+    body = protocol.encode(X, protocol.RequestConfig.parse("v1"))
+    req = executors.Request()
+    req.add_model_dir(model_dir, ["model.pkl"])
+    name = req.add_bytes("body/0", body)
+    req.op("decode", id="decoded", server="kserve", protocol="v1", bodies=[name])
+    req.op("load", id="srv", loader="kserve-sklearn", model_name="m")
+    req.op("serve", id="served", model="srv", protocol="v1", bodies=[name],
+           env={"PREDICT_PROBA": "true"})  # fmt: skip
+    res = executors.DockerExecutor(IMAGE).run(req)
+    assert res.results["decoded"]["dtypes"] == ["object"]
+    assert res.results["decoded"]["object_kinds"] == ["NoneType", "float"]
+    assert res.arrays["served"].shape == (2, 2)
