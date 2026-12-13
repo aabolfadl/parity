@@ -46,10 +46,17 @@ pip install "serving-parity @ https://github.com/aabolfadl/parity/archive/main.t
 ```python
 from parity import gate
 
-bundle = gate.Bundle(row_ids=ids, X=X_golden, reference=scores, feature_names=columns,
-                     thresholds={"fixed": 0.5, "cost": 0.149, "budget": 0.408},
-                     labels=y_golden, cost_ratio=5.0, expected_outputs=2)
-gate.write_bundle(bundle, "bundle/")   # or gate.log_bundle(bundle): MLflow, under fidelity/
+bundle = gate.Bundle(
+    row_ids=ids,
+    X=X_golden,
+    reference=scores,
+    feature_names=columns,
+    thresholds={"fixed": 0.5, "cost": 0.149, "budget": 0.408},
+    labels=y_golden,
+    cost_ratio=5.0,
+    expected_outputs=2,
+)
+gate.write_bundle(bundle, "bundle/")  # or gate.log_bundle(bundle): MLflow, under fidelity/
 ```
 
 ```bash
