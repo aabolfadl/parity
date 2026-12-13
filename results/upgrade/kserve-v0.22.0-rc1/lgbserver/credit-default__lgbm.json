@@ -1,0 +1,86 @@
+{
+  "key": "credit-default/lgbm",
+  "image": "docker.io/kserve/lgbserver:v0.22.0-rc1",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 5000,
+    "rows_answered": 5000,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 5000
+    },
+    "outputs_per_row": 1,
+    "expected_outputs": 1,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 639,
+        "alerts_served": 639,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 3540.0,
+        "cost_served": 3540.0,
+        "fn_reference": 666,
+        "fn_served": 666,
+        "fp_reference": 210,
+        "fp_served": 210
+      },
+      "cost": {
+        "threshold": 0.1856727274801864,
+        "flips": 0,
+        "alerts_reference": 1978,
+        "alerts_served": 1978,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2743.0,
+        "cost_served": 2743.0,
+        "fn_reference": 310,
+        "fn_served": 310,
+        "fp_reference": 1193,
+        "fp_served": 1193
+      },
+      "budget": {
+        "threshold": 0.3045161980777946,
+        "flips": 0,
+        "alerts_reference": 1145,
+        "alerts_served": 1145,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 3002.0,
+        "cost_served": 3002.0,
+        "fn_reference": 492,
+        "fn_served": 492,
+        "fp_reference": 542,
+        "fp_served": 542
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "credit-default",
+      "model": "lgbm",
+      "model_uri": "models:/m-ffd1a128eda7497998a6707fc212a704",
+      "image": "docker.io/kserve/lgbserver:v0.22.0-rc1",
+      "method": "native"
+    }
+  }
+}

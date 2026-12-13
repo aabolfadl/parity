@@ -1,0 +1,86 @@
+{
+  "key": "creditcard-fraud/xgb",
+  "image": "docker.io/kserve/xgbserver:v0.22.0-rc1",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 56962,
+    "rows_answered": 56962,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 56962
+    },
+    "outputs_per_row": 1,
+    "expected_outputs": 1,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 79,
+        "alerts_served": 79,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 118.0,
+        "cost_served": 118.0,
+        "fn_reference": 23,
+        "fn_served": 23,
+        "fp_reference": 3,
+        "fp_served": 3
+      },
+      "cost": {
+        "threshold": 0.13858193159103394,
+        "flips": 0,
+        "alerts_reference": 84,
+        "alerts_served": 84,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 111.0,
+        "cost_served": 111.0,
+        "fn_reference": 21,
+        "fn_served": 21,
+        "fp_reference": 6,
+        "fp_served": 6
+      },
+      "budget": {
+        "threshold": 0.04362214729189873,
+        "flips": 0,
+        "alerts_reference": 94,
+        "alerts_served": 94,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 109.0,
+        "cost_served": 109.0,
+        "fn_reference": 19,
+        "fn_served": 19,
+        "fp_reference": 14,
+        "fp_served": 14
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "creditcard-fraud",
+      "model": "xgb",
+      "model_uri": "models:/m-d6b54bdd31494cceb81932008ef45131",
+      "image": "docker.io/kserve/xgbserver:v0.22.0-rc1",
+      "method": "native"
+    }
+  }
+}

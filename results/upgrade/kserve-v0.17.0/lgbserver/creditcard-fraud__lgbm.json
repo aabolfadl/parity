@@ -1,0 +1,86 @@
+{
+  "key": "creditcard-fraud/lgbm",
+  "image": "docker.io/kserve/lgbserver:v0.17.0",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 56962,
+    "rows_answered": 56962,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 56962
+    },
+    "outputs_per_row": 1,
+    "expected_outputs": 1,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 76,
+        "alerts_served": 76,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 139.0,
+        "cost_served": 139.0,
+        "fn_reference": 27,
+        "fn_served": 27,
+        "fp_reference": 4,
+        "fp_served": 4
+      },
+      "cost": {
+        "threshold": 0.3288955056356223,
+        "flips": 0,
+        "alerts_reference": 80,
+        "alerts_served": 80,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 125.0,
+        "cost_served": 125.0,
+        "fn_reference": 24,
+        "fn_served": 24,
+        "fp_reference": 5,
+        "fp_served": 5
+      },
+      "budget": {
+        "threshold": 0.03340550195770768,
+        "flips": 0,
+        "alerts_reference": 94,
+        "alerts_served": 94,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 115.0,
+        "cost_served": 115.0,
+        "fn_reference": 20,
+        "fn_served": 20,
+        "fp_reference": 15,
+        "fp_served": 15
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "creditcard-fraud",
+      "model": "lgbm",
+      "model_uri": "models:/m-a51840c872c84e2790b4cb985e115012",
+      "image": "docker.io/kserve/lgbserver:v0.17.0",
+      "method": "native"
+    }
+  }
+}

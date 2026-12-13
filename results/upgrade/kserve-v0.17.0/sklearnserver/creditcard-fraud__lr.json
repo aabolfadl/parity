@@ -1,0 +1,86 @@
+{
+  "key": "creditcard-fraud/lr",
+  "image": "docker.io/kserve/sklearnserver:v0.17.0",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 56962,
+    "rows_answered": 56962,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 56962
+    },
+    "outputs_per_row": 2,
+    "expected_outputs": 2,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 67,
+        "alerts_served": 67,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 220.0,
+        "cost_served": 220.0,
+        "fn_reference": 42,
+        "fn_served": 42,
+        "fp_reference": 10,
+        "fp_served": 10
+      },
+      "cost": {
+        "threshold": 0.07144455125893033,
+        "flips": 0,
+        "alerts_reference": 107,
+        "alerts_served": 107,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 152.0,
+        "cost_served": 152.0,
+        "fn_reference": 24,
+        "fn_served": 24,
+        "fp_reference": 32,
+        "fp_served": 32
+      },
+      "budget": {
+        "threshold": 0.10162936167994441,
+        "flips": 0,
+        "alerts_reference": 103,
+        "alerts_served": 103,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 154.0,
+        "cost_served": 154.0,
+        "fn_reference": 25,
+        "fn_served": 25,
+        "fp_reference": 29,
+        "fp_served": 29
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "creditcard-fraud",
+      "model": "lr",
+      "model_uri": "models:/m-61cdfb7996c94a57987c09d3348f4579",
+      "image": "docker.io/kserve/sklearnserver:v0.17.0",
+      "method": "proba"
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "key": "credit-default/xgb",
+  "image": "docker.io/kserve/xgbserver:v0.17.0",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 5000,
+    "rows_answered": 5000,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 5000
+    },
+    "outputs_per_row": 1,
+    "expected_outputs": 1,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 659,
+        "alerts_served": 659,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 3662.0,
+        "cost_served": 3662.0,
+        "fn_reference": 683,
+        "fn_served": 683,
+        "fp_reference": 247,
+        "fp_served": 247
+      },
+      "cost": {
+        "threshold": 0.1322387009859085,
+        "flips": 0,
+        "alerts_reference": 2497,
+        "alerts_served": 2497,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2800.0,
+        "cost_served": 2800.0,
+        "fn_reference": 233,
+        "fn_served": 233,
+        "fp_reference": 1635,
+        "fp_served": 1635
+      },
+      "budget": {
+        "threshold": 0.32440534234046936,
+        "flips": 0,
+        "alerts_reference": 1092,
+        "alerts_served": 1092,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 3177.0,
+        "cost_served": 3177.0,
+        "fn_reference": 530,
+        "fn_served": 530,
+        "fp_reference": 527,
+        "fp_served": 527
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "credit-default",
+      "model": "xgb",
+      "model_uri": "models:/m-e12aa106772d4845bb4d5a478d8b6e71",
+      "image": "docker.io/kserve/xgbserver:v0.17.0",
+      "method": "native"
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "key": "credit-g/rf",
+  "image": "docker.io/kserve/sklearnserver:v0.17.0",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 200,
+    "rows_answered": 200,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 200
+    },
+    "outputs_per_row": 2,
+    "expected_outputs": 2,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 41,
+        "alerts_served": 41,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 197.0,
+        "cost_served": 197.0,
+        "fn_reference": 36,
+        "fn_served": 36,
+        "fp_reference": 17,
+        "fp_served": 17
+      },
+      "cost": {
+        "threshold": 0.18,
+        "flips": 0,
+        "alerts_reference": 145,
+        "alerts_served": 145,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 109.0,
+        "cost_served": 109.0,
+        "fn_reference": 4,
+        "fn_served": 4,
+        "fp_reference": 89,
+        "fp_served": 89
+      },
+      "budget": {
+        "threshold": 0.41,
+        "flips": 0,
+        "alerts_reference": 61,
+        "alerts_served": 61,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 163.0,
+        "cost_served": 163.0,
+        "fn_reference": 27,
+        "fn_served": 27,
+        "fp_reference": 28,
+        "fp_served": 28
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "credit-g",
+      "model": "rf",
+      "model_uri": "models:/m-359fe36b4d1744358982e38a628862b0",
+      "image": "docker.io/kserve/sklearnserver:v0.17.0",
+      "method": "proba"
+    }
+  }
+}
