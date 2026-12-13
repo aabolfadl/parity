@@ -607,6 +607,10 @@ def gate_check_cmd(
         list[str] | None,
         typer.Option(help="A request header, Name=value (repeatable): a Host, a token."),
     ] = None,
+    output: Annotated[
+        list[str] | None,
+        typer.Option(help="A V2 output to ask for (repeatable), e.g. predict_proba for MLServer."),
+    ] = None,
     max_flips: Annotated[
         int, typer.Option(help="Decisions allowed to differ per operating point.")
     ] = 0,
@@ -627,6 +631,7 @@ def gate_check_cmd(
         wire=wire,
         batch_size=batch_size,
         headers=headers,
+        outputs=tuple(output) if output else None,
         tolerance=gate.Tolerance(max_flips=max_flips),
     )
     text = result.to_markdown()

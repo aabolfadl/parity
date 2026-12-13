@@ -358,10 +358,15 @@ def check(
     wire: str | None = None,
     batch_size: int = 32,
     headers: dict[str, str] | None = None,
+    outputs: tuple[str, ...] | None = None,
     tolerance: Tolerance = Tolerance(),
     timeout: float = 120,
 ) -> Report:
-    """Replay the bundle's golden set through an endpoint and judge the answers."""
+    """Replay the bundle's golden set through an endpoint and judge the answers.
+
+    ``outputs`` names the V2 outputs to ask for, for a server that chooses them per request:
+    MLServer's scikit-learn runtime returns ``predict`` unless asked for ``predict_proba``.
+    """
     import requests
 
     from parity.serving.protocol import RequestConfig
@@ -370,6 +375,8 @@ def check(
     request = {**bundle.request, "batch_size": batch_size}
     if wire is not None:
         request["wire"] = wire
+    if outputs is not None:
+        request["outputs"] = list(outputs)
     config = RequestConfig.parse(
         request.get("wire", "v2-fp64"),
         missing=request.get("missing", "null"),
@@ -377,7 +384,8 @@ def check(
     )
     endpoint = Endpoint(base_url, model_name, headers=tuple((headers or {}).items()))
     with requests.Session() as session:
-        result = replay(session, endpoint, bundle.X, config, timeout=timeout)
+        asked = tuple(request.get("outputs") or ())
+        result = replay(session, endpoint, bundle.X, config, timeout, request_outputs=asked)
     summary = result.summary()
     first_error = next(iter(summary["first_error"].values()), None)
     report = evaluate(
