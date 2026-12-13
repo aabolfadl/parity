@@ -475,5 +475,45 @@ def triage_report_cmd(
     console.print(f"Tables: [cyan]{path}[/]")
 
 
+@app.command("repro")
+def repro_cmd(
+    path: Annotated[str, typer.Option("--path", "-p", help="The served path, in full.")],
+    dataset: Annotated[str, typer.Option("--dataset", "-d", help="The dataset.")],
+    model: Annotated[str, typer.Option("--model", "-m", help="The model.")],
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", help="Where to write it (default: repro/...).")
+    ] = None,
+    row: Annotated[
+        int | None, typer.Option(help="This row_id instead of the one the cause moves most.")
+    ] = None,
+    check: Annotated[
+        bool, typer.Option(help="Start the server here and confirm the answer, bit for bit.")
+    ] = False,
+    pull: Annotated[bool, typer.Option(help="Pull the image if it is not local.")] = False,
+) -> None:
+    """The smallest reproduction of a triaged run: the model, one row, one request, and a
+    script that starts the image the run was served from and sends it."""
+    from parity.triage import repro
+
+    target = out or Path("repro") / path / dataset / model
+    try:
+        result = repro.make(
+            Workspace(workdir), path, dataset, model, target, row_id=row, check=check, pull=pull
+        )
+    except repro.ReproError as e:
+        raise typer.BadParameter(str(e)) from e
+    console.print(
+        f"row {result['row_id']}: reference {result['reference']!r}, "
+        f"served {result['served']!r} ({result['cause_text'] or result['cause']})"
+    )
+    if check:
+        for kind, outcome in result["check"].items():
+            verdict = "[green]reproduces[/]" if outcome["reproduces"] else "[red]differs[/]"
+            got = outcome["error"] or repr(outcome["value"])
+            console.print(f"  {kind.replace('_', ' ')}: {got}  {verdict}")
+    console.print(f"Reproduction: [cyan]{target / 'repro.sh'}[/]")
+
+
 if __name__ == "__main__":
     app()

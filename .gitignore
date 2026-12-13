@@ -3,6 +3,8 @@ artifacts/
 mlruns/
 mlartifacts/
 *.db
+# Reproductions written by `parity repro` (they hold a copy of the model)
+repro/
 
 # Python
 __pycache__/
