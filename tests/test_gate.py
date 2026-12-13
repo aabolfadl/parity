@@ -39,6 +39,7 @@ def test_a_tiny_move_across_a_threshold_fails_the_gate_but_not_mae() -> None:
     cost = r.operating_points["cost"]
     assert (cost.flips, cost.alerts_removed, cost.alerts_added) == (1, 1, 0)
     assert cost.alert_churn == pytest.approx(1 / 3)
+    assert r.rows_changed == 1
     assert r.operating_points["fixed"].flips == 0
 
 
@@ -61,6 +62,7 @@ def test_a_refused_row_is_a_failure_and_raises_no_alert() -> None:
     assert r.checks["smoke"] and not r.checks["mae"] and not r.passed
     assert r.rows_failed == 1 and r.statuses == {"200": 3, "400": 1}
     assert r.operating_points["cost"].alerts_removed == 1  # the refused row was an alert
+    assert r.rows_changed == 1  # refused: no decision at all
 
 
 def test_cost_counts_false_positives_and_weighted_misses() -> None:

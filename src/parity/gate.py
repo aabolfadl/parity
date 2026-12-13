@@ -99,6 +99,9 @@ class Report:
     checks: dict[str, bool]  # True = the check passes
     passed: bool  # the gate's verdict: the decisions check
     first_error: str | None = None
+    # Rows decided differently at some operating point, or refused: what a golden set of any
+    # size has to include one of, for the gate to see the fault.
+    rows_changed: int = 0
     meta: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,7 +111,8 @@ class Report:
         verdict = "**PASS**" if self.passed else "**FAIL**"
         lines = [
             f"Fidelity gate: {verdict}. {self.rows:,} golden rows, {self.rows_answered:,} "
-            f"answered, {self.rows_failed:,} refused.",
+            f"answered, {self.rows_failed:,} refused; {self.rows_changed:,} would not get the "
+            "validated decision.",
             "",
             "| operating point | threshold | decisions flipped | alerts (validated → served) "
             "| alert churn |",
@@ -200,12 +204,14 @@ def evaluate(
 
     y = None if labels is None else np.asarray(labels).astype(bool)
     points: dict[str, OperatingPoint] = {}
+    changed = ~answered
     for name, t in thresholds.items():
         d_ref = decide(ref, t)
         d_srv = decide(np.nan_to_num(served, nan=-np.inf), t) & answered  # refused: no alert
         added = int((d_srv & ~d_ref).sum())
         removed = int((d_ref & ~d_srv).sum())
         flips = int((d_srv != d_ref).sum() + (~answered & ~d_ref).sum())
+        changed |= d_srv != d_ref
         a_ref = int(d_ref.sum())
         point = OperatingPoint(
             threshold=float(t),
@@ -258,6 +264,7 @@ def evaluate(
         checks=checks,
         passed=checks["decisions"],
         first_error=first_error,
+        rows_changed=int(changed.sum()),
     )
 
 
