@@ -35,6 +35,18 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest
 
+  pipelines:
+    name: KFP components compile to the committed YAML
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+      # kfp is not a dependency (its protobuf pin conflicts with grpcio-tools), so the
+      # pipelines compile in an environment of their own.
+      - run: uv run --no-project --with "kfp[kubernetes]==2.16.1" python pipelines/pipeline.py --check
+
   reference:
     name: Reference path on credit-g (real data)
     needs: test
