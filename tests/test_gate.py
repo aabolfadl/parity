@@ -34,6 +34,7 @@ def test_a_tiny_move_across_a_threshold_fails_the_gate_but_not_mae() -> None:
     served[1] = 0.1999999  # 2e-7 below the cost threshold: one alert lost
     r = gate.evaluate(ref, served, _ok(4), THRESHOLDS, expected_outputs=1)
     assert r.checks["smoke"] and r.checks["schema"] and r.checks["mae"]
+    assert r.mean_shift == pytest.approx(-0.5e-7)  # KONTOGRAPH-sized: invisible on average
     assert not r.passed
     cost = r.operating_points["cost"]
     assert (cost.flips, cost.alerts_removed, cost.alerts_added) == (1, 1, 0)

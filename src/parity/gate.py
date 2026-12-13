@@ -94,6 +94,7 @@ class Report:
     rows_moved: int  # answered rows whose score differs at all
     max_abs: float | None
     mae: float | None
+    mean_shift: float | None  # mean of (served - validated): how far the scores drifted as a whole
     operating_points: dict[str, OperatingPoint]
     checks: dict[str, bool]  # True = the check passes
     passed: bool  # the gate's verdict: the decisions check
@@ -113,18 +114,26 @@ class Report:
             "| alert churn |",
             "|---|---|---|---|---|",
         ]
+        costed = any(p.cost_reference is not None for p in self.operating_points.values())
+        if costed:
+            lines[-2] += " cost, FP + r·FN (validated → served) |"
+            lines[-1] += "---|"
         for name, p in self.operating_points.items():
             churn = "-" if p.alert_churn is None else f"{p.alert_churn:.1%}"
-            lines.append(
+            row = (
                 f"| {name} | {p.threshold:.6g} | {p.flips:,} | "
                 f"{p.alerts_reference:,} → {p.alerts_served:,} | {churn} |"
             )
+            if costed:
+                row += f" {_cost(p)} |"
+            lines.append(row)
         mae = "-" if self.mae is None else f"{self.mae:.3g}"
         max_abs = "-" if self.max_abs is None else f"{self.max_abs:.3g}"
+        shift = "-" if self.mean_shift is None else f"{self.mean_shift:+.3g}"
         lines += [
             "",
             f"Scores: {self.rows_moved:,} rows moved, max |served - validated| = {max_abs}, "
-            f"mean = {mae}.",
+            f"mean |served - validated| = {mae}, mean shift = {shift}.",
             "",
             "| check | result |",
             "|---|---|",
@@ -133,6 +142,12 @@ class Report:
         if self.first_error:
             lines += ["", f"First error: `{self.first_error[:300]}`"]
         return "\n".join(lines) + "\n"
+
+
+def _cost(p: OperatingPoint) -> str:
+    if p.cost_reference is None or p.cost_served is None:
+        return "-"
+    return f"{p.cost_reference:,.6g} → {p.cost_served:,.6g} (r = {p.cost_ratio:g})"
 
 
 def positive_scores(outputs: NDArray[Any], positive_index: int = 1) -> NDArray[np.float64]:
@@ -179,6 +194,8 @@ def evaluate(
     diff = np.abs(served[answered] - ref[answered])
     max_abs = float(diff.max()) if diff.size else None
     mae = float(diff.mean()) if diff.size else None
+    shift = served[answered] - ref[answered]
+    mean_shift = float(shift.mean()) if shift.size else None
     moved = int((~_same(served[answered], ref[answered])).sum())
 
     y = None if labels is None else np.asarray(labels).astype(bool)
@@ -236,6 +253,7 @@ def evaluate(
         rows_moved=moved,
         max_abs=max_abs,
         mae=mae,
+        mean_shift=mean_shift,
         operating_points=points,
         checks=checks,
         passed=checks["decisions"],
