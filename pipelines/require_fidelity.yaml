@@ -1,0 +1,74 @@
+# PIPELINE DEFINITION
+# Name: require-fidelity
+# Description: Fail the run, loudly, when the deployed model doesn't make the validated decisions.
+# Inputs:
+#    passed: bool
+#    summary: str
+components:
+  comp-require-fidelity:
+    executorLabel: exec-require-fidelity
+    inputDefinitions:
+      parameters:
+        passed:
+          parameterType: BOOLEAN
+        summary:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-require-fidelity:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - require_fidelity
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef require_fidelity(passed: bool, summary: str):\n    \"\"\"Fail\
+          \ the run, loudly, when the deployed model doesn't make the validated decisions.\"\
+          \"\"\n    if not passed:\n        raise SystemExit(f\"not promoted: {summary}\"\
+          )\n    print(summary)\n\n"
+        image: python:3.11-slim
+pipelineInfo:
+  name: require-fidelity
+root:
+  dag:
+    tasks:
+      require-fidelity:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-require-fidelity
+        inputs:
+          parameters:
+            passed:
+              componentInputParameter: passed
+            summary:
+              componentInputParameter: summary
+        taskInfo:
+          name: require-fidelity
+  inputDefinitions:
+    parameters:
+      passed:
+        parameterType: BOOLEAN
+      summary:
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.16.1

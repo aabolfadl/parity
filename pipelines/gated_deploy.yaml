@@ -1,0 +1,622 @@
+# PIPELINE DEFINITION
+# Name: parity-gated-deploy
+# Description: Train, validate, deploy on KServe, and promote only if the deployed model makes the validated decisions.
+# Inputs:
+#    alias: str [Default: 'production']
+#    cost_ratio: float [Default: 5.0]
+#    data_url: str [Default: 'https://data.openml.org/datasets/0000/1590/dataset_1590.pq']
+#    experiment_name: str [Default: 'parity-gated-deploy']
+#    golden_rows: int [Default: 5000.0]
+#    isvc_name: str [Default: 'adult-lr']
+#    max_flips: int [Default: 0.0]
+#    mode: str [Default: 'proba']
+#    positive: str [Default: '>50K']
+#    registered_model_name: str [Default: 'adult-lr']
+#    seed: int [Default: 20261121.0]
+#    target: str [Default: 'class']
+components:
+  comp-deploy:
+    executorLabel: exec-deploy
+    inputDefinitions:
+      parameters:
+        mode:
+          parameterType: STRING
+        name:
+          parameterType: STRING
+        storage_uri:
+          parameterType: STRING
+        timeout_s:
+          defaultValue: 900.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      parameters:
+        host:
+          parameterType: STRING
+        outputs:
+          parameterType: STRING
+        url:
+          parameterType: STRING
+  comp-fidelity-gate:
+    executorLabel: exec-fidelity-gate
+    inputDefinitions:
+      artifacts:
+        bundle:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        host:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+        max_failed_rows:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        max_flips:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        model_name:
+          parameterType: STRING
+        outputs:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+        url:
+          parameterType: STRING
+        wire:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        report:
+          artifactType:
+            schemaTitle: system.Markdown
+            schemaVersion: 0.0.1
+      parameters:
+        passed:
+          parameterType: BOOLEAN
+        summary:
+          parameterType: STRING
+  comp-promote:
+    executorLabel: exec-promote
+    inputDefinitions:
+      parameters:
+        alias:
+          parameterType: STRING
+        registered_model_name:
+          parameterType: STRING
+        run_id:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-require-fidelity:
+    executorLabel: exec-require-fidelity
+    inputDefinitions:
+      parameters:
+        passed:
+          parameterType: BOOLEAN
+        summary:
+          parameterType: STRING
+  comp-train-and-validate:
+    executorLabel: exec-train-and-validate
+    inputDefinitions:
+      parameters:
+        cost_ratio:
+          parameterType: NUMBER_DOUBLE
+        data_url:
+          parameterType: STRING
+        experiment_name:
+          parameterType: STRING
+        golden_rows:
+          parameterType: NUMBER_INTEGER
+        positive:
+          parameterType: STRING
+        seed:
+          parameterType: NUMBER_INTEGER
+        target:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        bundle:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        run_id:
+          parameterType: STRING
+        storage_uri:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-deploy:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - deploy
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kubernetes>=30,<32'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef deploy(name: str, storage_uri: str, mode: str, timeout_s: int\
+          \ = 900) -> NamedTuple(\n    \"DeployOutputs\", [(\"url\", str), (\"host\"\
+          , str), (\"outputs\", str)]\n):\n    \"\"\"(Re)create the InferenceService\
+          \ in this namespace and wait until it is Ready.\"\"\"\n    import time\n\
+          \    from collections import namedtuple\n    from pathlib import Path\n\n\
+          \    from kubernetes import client, config\n    from kubernetes.client.rest\
+          \ import ApiException\n\n    config.load_incluster_config()\n    namespace\
+          \ = Path(\"/var/run/secrets/kubernetes.io/serviceaccount/namespace\").read_text().strip()\n\
+          \    model = {\"modelFormat\": {\"name\": \"sklearn\"}, \"storageUri\":\
+          \ storage_uri}\n    if mode == \"proba\":\n        model[\"env\"] = [{\"\
+          name\": \"PREDICT_PROBA\", \"value\": \"true\"}]\n    elif mode == \"v2\"\
+          :\n        model[\"protocolVersion\"] = \"v2\"\n    elif mode != \"default\"\
+          :\n        raise ValueError(f\"unknown mode {mode!r}: proba, default or\
+          \ v2\")\n    body = {\n        \"apiVersion\": \"serving.kserve.io/v1beta1\"\
+          ,\n        \"kind\": \"InferenceService\",\n        \"metadata\": {\n  \
+          \          \"name\": name,\n            \"namespace\": namespace,\n    \
+          \        \"annotations\": {\"sidecar.istio.io/inject\": \"false\"},\n  \
+          \          \"labels\": {\"app.kubernetes.io/managed-by\": \"parity-gated-deploy\"\
+          },\n        },\n        \"spec\": {\n            \"predictor\": {\n    \
+          \            \"serviceAccountName\": \"kserve-controller-s3\",\n       \
+          \         \"minReplicas\": 1,\n                \"maxReplicas\": 1,\n   \
+          \             \"model\": model,\n            }\n        },\n    }\n    api\
+          \ = client.CustomObjectsApi()\n    group, version, plural = \"serving.kserve.io\"\
+          , \"v1beta1\", \"inferenceservices\"\n    try:\n        api.delete_namespaced_custom_object(group,\
+          \ version, namespace, plural, name)\n        while True:\n            api.get_namespaced_custom_object(group,\
+          \ version, namespace, plural, name)\n            time.sleep(2)\n    except\
+          \ ApiException as e:\n        if e.status != 404:\n            raise\n \
+          \   api.create_namespaced_custom_object(group, version, namespace, plural,\
+          \ body)\n    status: dict = {}\n    deadline = time.time() + timeout_s\n\
+          \    while time.time() < deadline:\n        obj = api.get_namespaced_custom_object(group,\
+          \ version, namespace, plural, name)\n        status = obj.get(\"status\"\
+          , {})\n        ready = [c for c in status.get(\"conditions\", []) if c.get(\"\
+          type\") == \"Ready\"]\n        if ready and ready[0].get(\"status\") ==\
+          \ \"True\":\n            host = status[\"address\"][\"url\"].removeprefix(\"\
+          http://\")\n            print(f\"{name} is Ready: {host}\")\n          \
+          \  return namedtuple(\"DeployOutputs\", [\"url\", \"host\", \"outputs\"\
+          ])(\n                \"http://knative-local-gateway.kubeflow.svc.cluster.local\"\
+          ,\n                host,\n                \"predict_proba\" if mode == \"\
+          v2\" else \"\",\n            )\n        time.sleep(5)\n    raise SystemExit(f\"\
+          {name} was not Ready after {timeout_s} s: {status}\")\n\n"
+        image: python:3.11-slim
+    exec-fidelity-gate:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - fidelity_gate
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'serving-parity\
+          \ @ https://github.com/aabolfadl/parity/archive/b45178dfc1d1bbc922bfa707694a106f63687562.tar.gz'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef fidelity_gate(\n    bundle: Input[Artifact],\n    url: str,\n\
+          \    model_name: str,\n    report: Output[Markdown],\n    metrics: Output[Metrics],\n\
+          \    host: str = \"\",\n    outputs: str = \"\",\n    wire: str = \"\",\n\
+          \    max_flips: int = 0,\n    max_failed_rows: int = 0,\n) -> NamedTuple(\"\
+          GateOutputs\", [(\"passed\", bool), (\"summary\", str)]):\n    \"\"\"Replay\
+          \ the bundle's golden set through the endpoint; compare every decision with\
+          \ the\n    validated one at every frozen operating point. ``host`` is sent\
+          \ as the Host header (an\n    InferenceService behind Knative's local gateway);\
+          \ ``outputs`` names V2 outputs to ask for,\n    comma-separated (predict_proba,\
+          \ for MLServer).\"\"\"\n    import json\n    from collections import namedtuple\n\
+          \    from pathlib import Path\n\n    from parity import gate\n\n    result\
+          \ = gate.check(\n        gate.load_bundle(bundle.path),\n        url,\n\
+          \        model_name,\n        wire=wire or None,\n        headers={\"Host\"\
+          : host} if host else None,\n        outputs=tuple(o for o in outputs.split(\"\
+          ,\") if o) or None,\n        tolerance=gate.Tolerance(max_flips=max_flips,\
+          \ max_failed_rows=max_failed_rows),\n    )\n    text = result.to_markdown()\n\
+          \    print(text)\n    Path(report.path).write_text(text)\n    metrics.log_metric(\"\
+          rows\", result.rows)\n    metrics.log_metric(\"rows_failed\", result.rows_failed)\n\
+          \    metrics.log_metric(\"rows_changed\", result.rows_changed)\n    metrics.log_metric(\"\
+          mae\", result.mae if result.mae is not None else -1.0)\n    for name, point\
+          \ in result.operating_points.items():\n        metrics.log_metric(f\"flips_{name}\"\
+          , point.flips)\n        if point.alert_churn is not None:\n            metrics.log_metric(f\"\
+          alert_churn_{name}\", round(point.alert_churn, 6))\n        if point.cost_served\
+          \ is not None and point.cost_reference is not None:\n            metrics.log_metric(f\"\
+          cost_delta_{name}\", point.cost_served - point.cost_reference)\n    flips\
+          \ = \", \".join(f\"{k} {p.flips}\" for k, p in result.operating_points.items())\n\
+          \    summary = (\n        f\"{'PASS' if result.passed else 'FAIL'}: {result.rows_changed}\
+          \ of {result.rows} golden \"\n        f\"rows would not get the validated\
+          \ decision (flips: {flips}; \"\n        f\"{result.rows_failed} refused)\"\
+          \n    )\n    report.metadata[\"report\"] = json.loads(json.dumps(result.to_dict(),\
+          \ default=str))\n    return namedtuple(\"GateOutputs\", [\"passed\", \"\
+          summary\"])(result.passed, summary)\n\n"
+        image: python:3.11-slim
+    exec-promote:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - promote
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'mlflow==2.22.4'\
+          \ 'boto3>=1.35' 'sqlalchemy>=1.4,<2.1'  &&  python3 -m pip install --quiet\
+          \ --no-warn-script-location 'kfp==2.16.1' '--no-deps' 'typing-extensions>=3.7.4,<5;\
+          \ python_version<\"3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef promote(run_id: str, registered_model_name: str, alias: str)\
+          \ -> str:\n    \"\"\"Register the gated model and point the alias at it.\"\
+          \"\"\n    import mlflow\n\n    version = mlflow.register_model(f\"runs:/{run_id}/model\"\
+          , registered_model_name).version\n    mlflow.MlflowClient().set_registered_model_alias(registered_model_name,\
+          \ alias, version)\n    print(f\"{registered_model_name} version {version}\
+          \ is now @{alias}\")\n    return str(version)\n\n"
+        image: python:3.11-slim
+    exec-require-fidelity:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - require_fidelity
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef require_fidelity(passed: bool, summary: str):\n    \"\"\"Fail\
+          \ the run, loudly, when the deployed model doesn't make the validated decisions.\"\
+          \"\"\n    if not passed:\n        raise SystemExit(f\"not promoted: {summary}\"\
+          )\n    print(summary)\n\n"
+        image: python:3.11-slim
+    exec-train-and-validate:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_and_validate
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'serving-parity\
+          \ @ https://github.com/aabolfadl/parity/archive/b45178dfc1d1bbc922bfa707694a106f63687562.tar.gz'\
+          \ 'scikit-learn==1.5.2' 'mlflow==2.22.4' 'boto3>=1.35' 'sqlalchemy>=1.4,<2.1'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_and_validate(\n    data_url: str,\n    target: str,\n \
+          \   positive: str,\n    cost_ratio: float,\n    golden_rows: int,\n    seed:\
+          \ int,\n    experiment_name: str,\n    bundle: Output[Artifact],\n    model:\
+          \ Output[Model],\n) -> NamedTuple(\"TrainOutputs\", [(\"run_id\", str),\
+          \ (\"storage_uri\", str)]):\n    \"\"\"Train, choose the operating points\
+          \ on a calibration split, and write the gate bundle:\n    a golden set drawn\
+          \ from the test split, the validated scores and the frozen thresholds.\n\
+          \    Model and bundle go to MLflow (the bundle under fidelity/) and to the\
+          \ pipeline.\"\"\"\n    from collections import namedtuple\n\n    import\
+          \ joblib\n    import mlflow\n    import mlflow.sklearn\n    import numpy\
+          \ as np\n    import pandas as pd\n    from sklearn.compose import ColumnTransformer\n\
+          \    from sklearn.impute import SimpleImputer\n    from sklearn.linear_model\
+          \ import LogisticRegression\n    from sklearn.metrics import roc_auc_score\n\
+          \    from sklearn.model_selection import train_test_split\n    from sklearn.pipeline\
+          \ import Pipeline, make_pipeline\n    from sklearn.preprocessing import\
+          \ OneHotEncoder, StandardScaler\n\n    from parity import gate, thresholds\n\
+          \n    frame = pd.read_parquet(data_url)\n    y = (frame[target].astype(str)\
+          \ == positive).to_numpy(dtype=np.int8)\n    columns = [c for c in frame.columns\
+          \ if c != target]\n    # A served model sees numbers: categories become\
+          \ codes (sorted vocabulary), missing is NaN.\n    X = np.empty((len(frame),\
+          \ len(columns)), dtype=np.float64)\n    categorical = []\n    for j, col\
+          \ in enumerate(columns):\n        s = frame[col]\n        if pd.api.types.is_numeric_dtype(s)\
+          \ and not isinstance(s.dtype, pd.CategoricalDtype):\n            X[:, j]\
+          \ = s.to_numpy(dtype=np.float64, na_value=np.nan)\n            continue\n\
+          \        values = s.astype(\"string\")\n        codes = pd.Categorical(values,\
+          \ categories=sorted(values.dropna().unique())).codes\n        X[:, j] =\
+          \ np.where(codes < 0, np.nan, codes)\n        categorical.append(j)\n  \
+          \  numeric = [j for j in range(len(columns)) if j not in categorical]\n\n\
+          \    ids = np.arange(len(y))\n    train, rest = train_test_split(ids, train_size=0.6,\
+          \ stratify=y, random_state=seed)\n    cal, test = train_test_split(rest,\
+          \ train_size=0.5, stratify=y[rest], random_state=seed)\n    rng = np.random.default_rng(seed)\n\
+          \    golden = np.sort(rng.choice(test, size=min(golden_rows, len(test)),\
+          \ replace=False))\n\n    est = Pipeline(\n        [\n            (\n   \
+          \             \"encode\",\n                ColumnTransformer(\n        \
+          \            [\n                        (\n                            \"\
+          cat\",\n                            make_pipeline(\n                   \
+          \             SimpleImputer(strategy=\"most_frequent\"),\n             \
+          \                   OneHotEncoder(handle_unknown=\"ignore\"),\n        \
+          \                    ),\n                            categorical,\n    \
+          \                    ),\n                        (\n                   \
+          \         \"num\",\n                            make_pipeline(SimpleImputer(strategy=\"\
+          median\"), StandardScaler()),\n                            numeric,\n  \
+          \                      ),\n                    ]\n                ),\n \
+          \           ),\n            (\"model\", LogisticRegression(max_iter=5000,\
+          \ random_state=seed)),\n        ]\n    ).fit(X[train], y[train])\n\n   \
+          \ def scores(rows):\n        return est.predict_proba(X[rows])[:, 1]\n\n\
+          \    frozen = thresholds.choose(scores(cal), y[cal], cost_ratio, float(y[train].mean()))\n\
+          \    validated = gate.Bundle(\n        row_ids=golden,\n        X=X[golden],\n\
+          \        reference=scores(golden),\n        thresholds=frozen.as_dict(),\n\
+          \        feature_names=[str(c) for c in columns],\n        labels=y[golden],\n\
+          \        positive_index=1,\n        expected_outputs=2,\n        cost_ratio=cost_ratio,\n\
+          \        meta={\"dataset\": data_url, \"model\": \"logistic regression\"\
+          },\n    )\n    gate.write_bundle(validated, bundle.path)\n    joblib.dump(est,\
+          \ model.path)\n    auc = float(roc_auc_score(y[test], scores(test)))\n\n\
+          \    mlflow.set_experiment(experiment_name)\n    with mlflow.start_run()\
+          \ as run:\n        mlflow.log_params({\"data_url\": data_url, \"seed\":\
+          \ seed, \"cost_ratio\": cost_ratio})\n        points = {f\"threshold_{k}\"\
+          : v for k, v in frozen.as_dict().items()}\n        mlflow.log_metrics({\"\
+          test_roc_auc\": auc, **points})\n        mlflow.sklearn.log_model(\n   \
+          \         est,\n            artifact_path=\"model\",\n            serialization_format=mlflow.sklearn.SERIALIZATION_FORMAT_PICKLE,\n\
+          \            pyfunc_predict_fn=\"predict_proba\",\n        )\n        gate.log_bundle(validated)\
+          \  # fidelity/: what a gate needs, next to the model\n        storage_uri\
+          \ = mlflow.get_artifact_uri(\"model\")\n    print(f\"test ROC AUC {auc:.4f};\
+          \ thresholds {frozen.as_dict()}; model {storage_uri}\")\n    return namedtuple(\"\
+          TrainOutputs\", [\"run_id\", \"storage_uri\"])(run.info.run_id, storage_uri)\n\
+          \n"
+        image: python:3.11-slim
+        resources:
+          cpuRequest: 1.0
+          memoryRequest: 2.147483648
+          resourceCpuRequest: '1'
+          resourceMemoryRequest: 2Gi
+pipelineInfo:
+  description: Train, validate, deploy on KServe, and promote only if the deployed
+    model makes the validated decisions.
+  name: parity-gated-deploy
+root:
+  dag:
+    tasks:
+      deploy:
+        cachingOptions: {}
+        componentRef:
+          name: comp-deploy
+        dependentTasks:
+        - train-and-validate
+        inputs:
+          parameters:
+            mode:
+              componentInputParameter: mode
+            name:
+              componentInputParameter: isvc_name
+            storage_uri:
+              taskOutputParameter:
+                outputParameterKey: storage_uri
+                producerTask: train-and-validate
+        taskInfo:
+          name: deploy InferenceService
+      fidelity-gate:
+        cachingOptions: {}
+        componentRef:
+          name: comp-fidelity-gate
+        dependentTasks:
+        - deploy
+        - train-and-validate
+        inputs:
+          artifacts:
+            bundle:
+              taskOutputArtifact:
+                outputArtifactKey: bundle
+                producerTask: train-and-validate
+          parameters:
+            host:
+              taskOutputParameter:
+                outputParameterKey: host
+                producerTask: deploy
+            max_flips:
+              componentInputParameter: max_flips
+            model_name:
+              componentInputParameter: isvc_name
+            outputs:
+              taskOutputParameter:
+                outputParameterKey: outputs
+                producerTask: deploy
+            url:
+              taskOutputParameter:
+                outputParameterKey: url
+                producerTask: deploy
+        taskInfo:
+          name: fidelity gate
+      promote:
+        cachingOptions: {}
+        componentRef:
+          name: comp-promote
+        dependentTasks:
+        - require-fidelity
+        - train-and-validate
+        inputs:
+          parameters:
+            alias:
+              componentInputParameter: alias
+            registered_model_name:
+              componentInputParameter: registered_model_name
+            run_id:
+              taskOutputParameter:
+                outputParameterKey: run_id
+                producerTask: train-and-validate
+        taskInfo:
+          name: promote
+      require-fidelity:
+        cachingOptions: {}
+        componentRef:
+          name: comp-require-fidelity
+        dependentTasks:
+        - fidelity-gate
+        inputs:
+          parameters:
+            passed:
+              taskOutputParameter:
+                outputParameterKey: passed
+                producerTask: fidelity-gate
+            summary:
+              taskOutputParameter:
+                outputParameterKey: summary
+                producerTask: fidelity-gate
+        taskInfo:
+          name: require fidelity
+      train-and-validate:
+        cachingOptions: {}
+        componentRef:
+          name: comp-train-and-validate
+        inputs:
+          parameters:
+            cost_ratio:
+              componentInputParameter: cost_ratio
+            data_url:
+              componentInputParameter: data_url
+            experiment_name:
+              componentInputParameter: experiment_name
+            golden_rows:
+              componentInputParameter: golden_rows
+            positive:
+              componentInputParameter: positive
+            seed:
+              componentInputParameter: seed
+            target:
+              componentInputParameter: target
+        taskInfo:
+          name: train and validate
+  inputDefinitions:
+    parameters:
+      alias:
+        defaultValue: production
+        isOptional: true
+        parameterType: STRING
+      cost_ratio:
+        defaultValue: 5.0
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      data_url:
+        defaultValue: https://data.openml.org/datasets/0000/1590/dataset_1590.pq
+        isOptional: true
+        parameterType: STRING
+      experiment_name:
+        defaultValue: parity-gated-deploy
+        isOptional: true
+        parameterType: STRING
+      golden_rows:
+        defaultValue: 5000.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      isvc_name:
+        defaultValue: adult-lr
+        isOptional: true
+        parameterType: STRING
+      max_flips:
+        defaultValue: 0.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      mode:
+        defaultValue: proba
+        isOptional: true
+        parameterType: STRING
+      positive:
+        defaultValue: '>50K'
+        isOptional: true
+        parameterType: STRING
+      registered_model_name:
+        defaultValue: adult-lr
+        isOptional: true
+        parameterType: STRING
+      seed:
+        defaultValue: 20261121.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      target:
+        defaultValue: class
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.16.1
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-promote:
+          podMetadata:
+            labels:
+              access-minio: 'true'
+              mlflow-server-minio: 'true'
+        exec-train-and-validate:
+          podMetadata:
+            labels:
+              access-minio: 'true'
+              mlflow-server-minio: 'true'

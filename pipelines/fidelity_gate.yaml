@@ -1,0 +1,230 @@
+# PIPELINE DEFINITION
+# Name: fidelity-gate
+# Description: Replay the bundle's golden set through the endpoint; compare every decision with the
+#              validated one at every frozen operating point. ``host`` is sent as the Host header (an
+#              InferenceService behind Knative's local gateway); ``outputs`` names V2 outputs to ask for,
+#              comma-separated (predict_proba, for MLServer).
+# Inputs:
+#    bundle: system.Artifact
+#    host: str [Default: '']
+#    max_failed_rows: int [Default: 0.0]
+#    max_flips: int [Default: 0.0]
+#    model_name: str
+#    outputs: str [Default: '']
+#    url: str
+#    wire: str [Default: '']
+# Outputs:
+#    metrics: system.Metrics
+#    passed: bool
+#    report: system.Markdown
+#    summary: str
+components:
+  comp-fidelity-gate:
+    executorLabel: exec-fidelity-gate
+    inputDefinitions:
+      artifacts:
+        bundle:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        host:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+        max_failed_rows:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        max_flips:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        model_name:
+          parameterType: STRING
+        outputs:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+        url:
+          parameterType: STRING
+        wire:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        report:
+          artifactType:
+            schemaTitle: system.Markdown
+            schemaVersion: 0.0.1
+      parameters:
+        passed:
+          parameterType: BOOLEAN
+        summary:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-fidelity-gate:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - fidelity_gate
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'serving-parity\
+          \ @ https://github.com/aabolfadl/parity/archive/b45178dfc1d1bbc922bfa707694a106f63687562.tar.gz'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef fidelity_gate(\n    bundle: Input[Artifact],\n    url: str,\n\
+          \    model_name: str,\n    report: Output[Markdown],\n    metrics: Output[Metrics],\n\
+          \    host: str = \"\",\n    outputs: str = \"\",\n    wire: str = \"\",\n\
+          \    max_flips: int = 0,\n    max_failed_rows: int = 0,\n) -> NamedTuple(\"\
+          GateOutputs\", [(\"passed\", bool), (\"summary\", str)]):\n    \"\"\"Replay\
+          \ the bundle's golden set through the endpoint; compare every decision with\
+          \ the\n    validated one at every frozen operating point. ``host`` is sent\
+          \ as the Host header (an\n    InferenceService behind Knative's local gateway);\
+          \ ``outputs`` names V2 outputs to ask for,\n    comma-separated (predict_proba,\
+          \ for MLServer).\"\"\"\n    import json\n    from collections import namedtuple\n\
+          \    from pathlib import Path\n\n    from parity import gate\n\n    result\
+          \ = gate.check(\n        gate.load_bundle(bundle.path),\n        url,\n\
+          \        model_name,\n        wire=wire or None,\n        headers={\"Host\"\
+          : host} if host else None,\n        outputs=tuple(o for o in outputs.split(\"\
+          ,\") if o) or None,\n        tolerance=gate.Tolerance(max_flips=max_flips,\
+          \ max_failed_rows=max_failed_rows),\n    )\n    text = result.to_markdown()\n\
+          \    print(text)\n    Path(report.path).write_text(text)\n    metrics.log_metric(\"\
+          rows\", result.rows)\n    metrics.log_metric(\"rows_failed\", result.rows_failed)\n\
+          \    metrics.log_metric(\"rows_changed\", result.rows_changed)\n    metrics.log_metric(\"\
+          mae\", result.mae if result.mae is not None else -1.0)\n    for name, point\
+          \ in result.operating_points.items():\n        metrics.log_metric(f\"flips_{name}\"\
+          , point.flips)\n        if point.alert_churn is not None:\n            metrics.log_metric(f\"\
+          alert_churn_{name}\", round(point.alert_churn, 6))\n        if point.cost_served\
+          \ is not None and point.cost_reference is not None:\n            metrics.log_metric(f\"\
+          cost_delta_{name}\", point.cost_served - point.cost_reference)\n    flips\
+          \ = \", \".join(f\"{k} {p.flips}\" for k, p in result.operating_points.items())\n\
+          \    summary = (\n        f\"{'PASS' if result.passed else 'FAIL'}: {result.rows_changed}\
+          \ of {result.rows} golden \"\n        f\"rows would not get the validated\
+          \ decision (flips: {flips}; \"\n        f\"{result.rows_failed} refused)\"\
+          \n    )\n    report.metadata[\"report\"] = json.loads(json.dumps(result.to_dict(),\
+          \ default=str))\n    return namedtuple(\"GateOutputs\", [\"passed\", \"\
+          summary\"])(result.passed, summary)\n\n"
+        image: python:3.11-slim
+pipelineInfo:
+  name: fidelity-gate
+root:
+  dag:
+    outputs:
+      artifacts:
+        metrics:
+          artifactSelectors:
+          - outputArtifactKey: metrics
+            producerSubtask: fidelity-gate
+        report:
+          artifactSelectors:
+          - outputArtifactKey: report
+            producerSubtask: fidelity-gate
+      parameters:
+        passed:
+          valueFromParameter:
+            outputParameterKey: passed
+            producerSubtask: fidelity-gate
+        summary:
+          valueFromParameter:
+            outputParameterKey: summary
+            producerSubtask: fidelity-gate
+    tasks:
+      fidelity-gate:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-fidelity-gate
+        inputs:
+          artifacts:
+            bundle:
+              componentInputArtifact: bundle
+          parameters:
+            host:
+              componentInputParameter: host
+            max_failed_rows:
+              componentInputParameter: max_failed_rows
+            max_flips:
+              componentInputParameter: max_flips
+            model_name:
+              componentInputParameter: model_name
+            outputs:
+              componentInputParameter: outputs
+            url:
+              componentInputParameter: url
+            wire:
+              componentInputParameter: wire
+        taskInfo:
+          name: fidelity-gate
+  inputDefinitions:
+    artifacts:
+      bundle:
+        artifactType:
+          schemaTitle: system.Artifact
+          schemaVersion: 0.0.1
+    parameters:
+      host:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      max_failed_rows:
+        defaultValue: 0.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      max_flips:
+        defaultValue: 0.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      model_name:
+        parameterType: STRING
+      outputs:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      url:
+        parameterType: STRING
+      wire:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+  outputDefinitions:
+    artifacts:
+      metrics:
+        artifactType:
+          schemaTitle: system.Metrics
+          schemaVersion: 0.0.1
+      report:
+        artifactType:
+          schemaTitle: system.Markdown
+          schemaVersion: 0.0.1
+    parameters:
+      passed:
+        parameterType: BOOLEAN
+      summary:
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.16.1
