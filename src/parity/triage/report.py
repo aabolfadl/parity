@@ -53,6 +53,8 @@ def case(r: dict[str, Any]) -> str:
     if r.get("task") == "text":
         return f"{cause}" if cause else "none"
     if cause is None:
+        if any(s.get("noise") for s in steps.values()):
+            return "none: within the forest's own thread jitter"
         return "none"
     if cause == "transport":
         if "error" in step:
