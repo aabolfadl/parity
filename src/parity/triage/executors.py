@@ -247,26 +247,16 @@ def triage_pod(
             ],
         },
     }
-    subprocess.run(
-        ["kubectl", "apply", "-f", "-"],
-        input=json.dumps(spec).encode(),
-        check=True,
-        capture_output=True,
-    )
+
+    def kubectl(*args: str, stdin: bytes | None = None) -> None:
+        proc = subprocess.run(["kubectl", *args], input=stdin, capture_output=True)
+        if proc.returncode:
+            raise RunnerError(f"kubectl {args[0]} failed: {proc.stderr.decode(errors='replace')}")
+
+    kubectl("apply", "-f", "-", stdin=json.dumps(spec).encode())
     try:
-        subprocess.run(
-            [
-                "kubectl",
-                "wait",
-                "-n",
-                namespace,
-                f"pod/{name}",
-                "--for=condition=Ready",
-                f"--timeout={int(ready_timeout)}s",
-            ],
-            check=True,
-            capture_output=True,
-        )
+        kubectl("wait", "-n", namespace, f"pod/{name}", "--for=condition=Ready",
+                f"--timeout={int(ready_timeout)}s")  # fmt: skip
         yield PodExecutor(namespace, name, python=python)
     finally:
         subprocess.run(

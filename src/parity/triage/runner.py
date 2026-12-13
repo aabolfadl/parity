@@ -322,7 +322,10 @@ def _mlserver_request(protocol, body, model_name):
         raise ValueError("MLServer is driven over V2 REST here")
     from mlserver.types import InferenceRequest
 
-    return InferenceRequest.model_validate(json.loads(body))
+    # FastAPI validates the parsed JSON into the request model: pydantic v2's model_validate,
+    # or v1's parse_obj (MLServer 1.5 is on pydantic v1).
+    validate = getattr(InferenceRequest, "model_validate", None) or InferenceRequest.parse_obj
+    return validate(json.loads(body))
 
 
 def _decode_one(server, protocol, body, model_name, columns):

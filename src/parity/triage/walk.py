@@ -136,7 +136,8 @@ def plan_for(
     artifact = Path(record.artifact_location.removeprefix("file://"))
     directory = Path(staged.path)
     model_file = staged.model_file
-    files = [model_file]
+    # The whole directory, as the server saw it at /mnt/models (MLmodel and all).
+    files = _files(directory)
     if flavor == "sklearn":
         plain: dict[str, Any] = {"loader": "pickle", "file": model_file}
         method = "predict" if label else "proba"
@@ -368,13 +369,18 @@ def run_walk(
             err = result.error(name)
             for dep in ("decoded", "plain", "plain_ref", "srv", "mlflow"):
                 err = err or result.error(dep)
+            if name.startswith("transport"):  # it scores what the image decoded
+                err = err or in_image.error("decoded")
             return Step(name, None, err or "not computed")
         values = result.arrays[name]
         values = _positive(values, plan, positive) if convert else values.astype(np.float64)
         return Step(name, values)
 
     served: Step
-    if frame is not None:
+    if frame is not None and not bool(frame["ok"].to_numpy(dtype=bool).any()):
+        codes = sorted({int(c) for c in frame["status"]})
+        served = Step("deployment", None, f"every request refused (HTTP {codes})")
+    elif frame is not None:
         ok = frame["ok"].to_numpy(dtype=bool)
         sv = served_values(sidecar, frame)
         served = Step(
@@ -510,12 +516,16 @@ def _attribute(
             cause = None
     server = out["steps"].get("server", {})
     deployment = out["steps"].get("deployment", {})
+    # A run every request of which failed is explained when the walk fails the same way first.
+    last = steps[-1].values
+    served_failed = last is None or bool(np.isnan(last).all())
     out.update(
         contributors=contributors,
         cause=cause,
         cause_text=CAUSES.get(cause or "", "none: every step agrees with the reference"),
         failed_at=failed_at,
-        explained_in_process=(
+        explained_in_process=bool(failed_at and served_failed)
+        or (
             "rows_changed" in deployment
             and (deployment["rows_changed"] == 0 or deployment.get("noise", False))
             and "error" not in server

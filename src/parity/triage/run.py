@@ -76,6 +76,10 @@ def select(
         rec = sidecar["record"]
         if (rec.get("task") == "text") != text:
             continue
+        # A text run is walked in logits; its probability and label runs are functions of them
+        # (softmax rounded to four decimals, argmax), so the logits walk explains those too.
+        if text and sidecar.get("method") != "logits":
+            continue
         if not fnmatch.fnmatch(sidecar["path"], pattern):
             continue
         if datasets and rec["dataset"] not in datasets:

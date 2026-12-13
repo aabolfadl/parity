@@ -113,7 +113,12 @@ def test_a_step_that_fails_is_the_cause() -> None:
     out = _attribute(steps, [], ref, THRESHOLDS, False, "float64", 0, {})
     assert out["cause"] == "environment"
     assert "_RemainderColsList" in out["steps"]["environment"]["error"]
-    assert not out["explained_in_process"]
+    assert out["explained_in_process"]  # the served run failed too: the walk reproduces it
+
+    steps[-1] = Step("deployment", ref)  # but if the server had answered, it isn't explained
+    assert not _attribute(steps, [], ref, THRESHOLDS, False, "float64", 0, {})[
+        "explained_in_process"
+    ]
 
 
 def test_label_paths_compare_labels() -> None:
