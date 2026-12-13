@@ -43,6 +43,7 @@ __all__ = [
     "Bundle",
     "Report",
     "Tolerance",
+    "bundle_from_table",
     "check",
     "evaluate",
     "load_bundle",
@@ -347,6 +348,69 @@ def log_bundle(bundle: Bundle, artifact_path: str = "fidelity") -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         mlflow.log_artifacts(str(write_bundle(bundle, Path(tmp))), artifact_path)
+
+
+def bundle_from_table(
+    golden: pd.DataFrame,
+    scores: Any,
+    thresholds: dict[str, float],
+    *,
+    features: list[str] | None = None,
+    label: str | None = None,
+    row_id: str | None = None,
+    positive_index: int = 1,
+    expected_outputs: int | None = None,
+    cost_ratio: float | None = None,
+    wire: str = "v2-fp64",
+    meta: dict[str, Any] | None = None,
+) -> Bundle:
+    """A bundle from a team's own golden rows and the scores its validated model gave them.
+
+    ``golden`` holds the features (every column but ``label`` and ``row_id`` unless
+    ``features`` names them, in the model's order), and ``scores`` one validated score per row:
+    P(positive), or whatever the deployment will return for the positive class. The features
+    must be numeric, as KServe's tabular servers take them; a missing value is NaN.
+    """
+    reserved = {c for c in (label, row_id) if c}
+    names = list(features) if features else [str(c) for c in golden.columns if c not in reserved]
+    absent = [c for c in [*names, *reserved] if c not in golden.columns]
+    if absent:
+        raise ValueError(f"not in the golden table: {', '.join(absent)}")
+    text = [c for c in names if not pd.api.types.is_numeric_dtype(golden[c])]
+    if text:
+        raise ValueError(
+            "the gate sends a numeric tensor, as KServe's tabular servers take it; encode these "
+            f"columns the way the model's input expects first: {', '.join(text)}"
+        )
+    reference = np.asarray(scores, dtype=np.float64).reshape(-1)
+    if len(reference) != len(golden):
+        raise ValueError(f"{len(golden)} golden rows but {len(reference)} scores")
+    if not thresholds:
+        raise ValueError("at least one threshold is needed: the decisions are score >= t")
+    labels = None
+    if label:
+        values = golden[label]
+        if not (pd.api.types.is_bool_dtype(values) or set(values.unique()) <= {0, 1}):
+            raise ValueError(f"labels in {label!r} must be 0/1 or true/false (1 = positive)")
+        labels = values.to_numpy().astype(int)
+    if cost_ratio is not None and labels is None:
+        raise ValueError("a cost ratio needs labels")
+    ids = golden[row_id].to_numpy() if row_id else np.arange(len(golden))
+    if len(set(ids.tolist())) != len(ids):
+        raise ValueError("row ids must be unique")
+    return Bundle(
+        row_ids=ids,
+        X=golden[names].to_numpy(dtype=np.float64),
+        reference=reference,
+        thresholds={str(k): float(v) for k, v in thresholds.items()},
+        feature_names=names,
+        labels=labels,
+        positive_index=positive_index,
+        expected_outputs=expected_outputs,
+        cost_ratio=cost_ratio,
+        request={"wire": wire, "missing": "null"},
+        meta=dict(meta or {}),
+    )
 
 
 # ---------------------------------------------------------------------------- a live endpoint
