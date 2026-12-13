@@ -544,6 +544,39 @@ def consequence_cmd(
     console.print(f"Tables: [cyan]{path}[/]")
 
 
+@app.command("faults")
+def faults_cmd(
+    corpus_path: CorpusOpt = DEFAULT_CORPUS,
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+    inject: Annotated[
+        bool, typer.Option(help="Serve the injected faults (Docker); else reuse the last run.")
+    ] = False,
+    triage: Annotated[
+        Path, typer.Option(help="RQ2's triage table, for the cause of each run.")
+    ] = Path("results/rq2/triage.csv"),
+    out: Annotated[Path, typer.Option(help="Where the tables go.")] = Path("results/rq4"),
+) -> None:
+    """RQ4: which checks catch which serving faults, and the golden set the gate needs."""
+    import pandas as pd
+
+    from parity import faults
+
+    ws = Workspace(workdir)
+    ws.init()
+    recorded = faults.recorded(ws, pd.read_csv(triage) if triage.exists() else None)
+    cached = ws.root / "faults" / "injected.parquet"
+    if inject:
+        injected = faults.injected(ws, load_corpus(corpus_path), log=console.print)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        injected.to_parquet(cached, index=False)
+    elif cached.exists():
+        injected = pd.read_parquet(cached)
+    else:
+        injected = pd.DataFrame()
+    path = faults.write(pd.concat([recorded, injected], ignore_index=True), out)
+    console.print(f"Tables: [cyan]{path}[/]")
+
+
 @gate_app.command("bundle")
 def gate_bundle_cmd(
     dataset: Annotated[str, typer.Option("--dataset", "-d", help="The dataset.")],
@@ -603,6 +636,51 @@ def gate_check_cmd(
     if markdown is not None:
         markdown.write_text(text)
     raise typer.Exit(0 if result.passed else 1)
+
+
+@gate_app.command("image")
+def gate_image_cmd(
+    image: Annotated[str, typer.Argument(help="The model-server image to check.")],
+    runtime_name: Annotated[
+        str | None, typer.Option("--runtime", help="Its runtime (default: from the image name).")
+    ] = None,
+    dataset: Annotated[
+        list[str] | None, typer.Option("--dataset", "-d", help="Only these datasets.")
+    ] = None,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m", help="Only these.")] = None,
+    wire: Annotated[str | None, typer.Option(help="v1 or v2-fp64 (default: v2-fp64).")] = None,
+    pull: Annotated[bool, typer.Option(help="Pull the image first.")] = False,
+    out: Annotated[
+        Path | None, typer.Option(help="Write each model's report and a summary here.")
+    ] = None,
+    workdir: WorkdirOpt = DEFAULT_WORKDIR,
+) -> None:
+    """Serve every corpus model the image's runtime handles, as the charm runs it, and run the
+    gate on each. Exits 1 unless every model makes every validated decision."""
+    import json
+
+    from parity import imagecheck
+
+    ws = Workspace(workdir)
+    ws.init()
+    rt = imagecheck.runtime_for(image, runtime_name)
+    keys = [
+        r.key
+        for r in imagecheck.models_for(ws, rt)
+        if (not dataset or r.dataset in dataset) and (not model or r.model in model)
+    ]
+    checks = imagecheck.check_image(
+        ws, image, runtime_name=rt.name, keys=keys, wire=wire, pull=pull, log=console.print
+    )
+    text = f"Image: `{image}`\n\n" + imagecheck.summary(checks)
+    console.print(text, markup=False, highlight=False)
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        for c in checks:
+            name = c.key.replace("/", "__") + ".json"
+            (out / name).write_text(json.dumps(c.to_dict(), indent=2, default=str) + "\n")
+        (out / "summary.md").write_text(text)
+    raise typer.Exit(0 if checks and all(c.passed for c in checks) else 1)
 
 
 if __name__ == "__main__":
