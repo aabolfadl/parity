@@ -1,14 +1,14 @@
 """The InferenceService path: the corpus served by Charmed Kubeflow itself.
 
-Run where ``kubectl`` talks to the cluster and ClusterIPs are reachable (the MP2 VM)::
+Run where ``kubectl`` talks to the cluster and ClusterIPs are reachable (a node of the cluster)::
 
-    parity isvc --namespace ahmed --variant v1 --variant v2 --variant mlflow
+    parity isvc --namespace <profile> --variant v1 --variant v2 --variant mlflow
 
 For each model and each *variant* (one way a user can declare the InferenceService), parity
 uploads the model to the profile's MinIO, applies the InferenceService, waits until it is
 Ready, records which runtime and image Charmed Kubeflow chose, replays the golden set through
-Knative's local gateway, and deletes it. The InferenceService follows the MP2 runbook and the
-Charmed Kubeflow UATs: ``serviceAccountName: kserve-controller-s3`` (resource-dispatcher puts it
+Knative's local gateway, and deletes it. The InferenceService follows Charmed Kubeflow's
+documentation and UATs: ``serviceAccountName: kserve-controller-s3`` (resource-dispatcher puts it
 in every profile namespace, with the MinIO credentials the storage initializer uses), no Istio
 sidecar on the predictor, one replica, and no resources override, so the ClusterServingRuntime's
 1 CPU and 2 GiB apply. No runtime is named: KServe chooses, as it does for a user.

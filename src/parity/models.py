@@ -53,7 +53,7 @@ FLAVOR: dict[ModelKind, str] = {
 XGB_MIN_CHILD_WEIGHT = 1.0
 XGB_REG_LAMBDA = 1.0
 
-# The KServe model server that serves each family (W2 onwards).
+# The KServe model server that serves each family.
 KSERVE_RUNTIME: dict[ModelKind, str] = {
     "lr": "sklearnserver",
     "rf": "sklearnserver",

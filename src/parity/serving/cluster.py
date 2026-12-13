@@ -1,7 +1,7 @@
 """Charmed Kubeflow from parity's side: kubectl, and the object storage a profile's models live in.
 
-Everything here runs on a machine whose ``kubectl`` talks to the cluster (the MP2 VM) and that
-can reach ClusterIPs (the node itself). No credentials are stored: the S3 endpoint and keys are
+Everything here runs on a machine whose ``kubectl`` talks to the cluster and that can
+reach ClusterIPs (the node itself). No credentials are stored: the S3 endpoint and keys are
 read, when needed, from the secret that the storage initializer itself uses, the one
 ``resource-dispatcher`` puts in every profile namespace (``kserve-controller-s3``), and they are
 never logged or written to a record.

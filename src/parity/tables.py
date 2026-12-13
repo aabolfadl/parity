@@ -546,7 +546,7 @@ def write(
     if not cluster.empty:
         cluster.to_csv(out / "cluster_images.csv", index=False)
 
-    # The configuration tables keep week 2's population: containers, the format's KServe
+    # The configuration tables keep their original population: containers, the format's KServe
     # server, the whole golden set, batches of 32.
     base = _where(
         cmp,

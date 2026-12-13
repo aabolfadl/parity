@@ -8,7 +8,7 @@ Each runtime exists in up to three builds:
                (``charms/kserve-controller/src/default-custom-images.json``, commit 0de5a3c,
                12 November 2026)
   rock-stable  the rebuild the ``0.17/stable`` charm (revision 1366, Charmed Kubeflow 1.11)
-               actually deployed on the week-3 cluster, read from its ClusterServingRuntimes on
+               actually deployed on the study's cluster, read from its ClusterServingRuntimes on
                3 December 2026. For sklearnserver and xgbserver it is an older build than main's
 
 Image *digests* are resolved and recorded at run time, so a tag that moves later cannot

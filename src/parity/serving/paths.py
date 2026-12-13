@@ -21,7 +21,7 @@ method      what the server is asked to return: ``predict``/``label`` (a class),
 A run that replays only the first N golden rows (``parity serve --rows N``, for slow sweeps such
 as batch size 1) ends in ``.rN``, so it can never overwrite a full run of the same path.
 
-The week-2 ids had only the last five parts; ``parse`` reads them as container/kserve.
+The first ids had only the last five parts; ``parse`` reads them as container/kserve.
 """
 
 from __future__ import annotations
