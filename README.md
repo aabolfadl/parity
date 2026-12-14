@@ -1,7 +1,7 @@
 # parity
 
 [![CI](https://github.com/aabolfadl/parity/actions/workflows/ci.yaml/badge.svg)](https://github.com/aabolfadl/parity/actions/workflows/ci.yaml)
-[![PyPI](https://img.shields.io/pypi/v/serving-parity.svg)](https://pypi.org/project/serving-parity/)
+[![PyPI](https://img.shields.io/pypi/v/serving-parity?label=PyPI)](https://pypi.org/project/serving-parity/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/aabolfadl/parity/blob/main/LICENSE)
 
 **Is the model you serve the model you validated?**
