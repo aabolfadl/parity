@@ -1,4 +1,4 @@
-# Before the move to KServe 0.22: the corpus on the v0.22.0-rc1 servers
+# Before an upgrade: the corpus on new serving images
 
 Charmed Kubeflow serves KServe 0.17 today. The charms move to 0.22 next
 (canonical/charmed-kubeflow-uats#342: "once the charms ship the 0.22 rocks"), and the rocks will
@@ -49,3 +49,23 @@ NumPy, SciPy and OpenBLAS change no score these models compute.
 Per model: `<version>/<server>/<dataset>__<model>.json` (the gate's full report) and
 `summary.md`. When the 0.22 rocks are built, the same command on the rock image is the check
 that they serve the corpus as these upstream images do.
+
+## The Charmed Kubeflow 1.11-ubuntu3 candidate
+
+The 1.11-ubuntu3 candidate (announced 4 December 2026) updates the serving images. Its
+kserve-controller, `0.17/candidate` revision 1655, deploys three tabular servers, all rebuilt from
+commit 9379e1b. None of them is the build the stable revision 1366 deploys (`rock-stable` in
+RQ1). Run on 14 December 2026:
+
+    parity gate image docker.io/charmedkubeflow/<server>:<tag> --pull --out results/upgrade/ckf-1.11-ubuntu3-candidate/<server>
+
+| server | image (tag, digest) | gate |
+|---|---|---|
+| sklearnserver | `0.17.0-9379e1b-20260825092919`, `sha256:f5472af3…` | 18 of 18 pass |
+| xgbserver | `0.17.0-9379e1b-20260825092924`, `sha256:d73ffb39…` | 6 of 6 pass |
+| lgbserver | `0.17.0-9379e1b-20260825092923`, `sha256:d8ef31f0…` | 6 of 6 pass |
+
+Every decision is the validated one, on every golden row and at every operating point. The scores
+are bit-identical apart from the random forests, where up to 4 rows per model move by at most
+1.1e-16, within the forest's own thread jitter. Promoting these images changes no decision for
+the corpus.

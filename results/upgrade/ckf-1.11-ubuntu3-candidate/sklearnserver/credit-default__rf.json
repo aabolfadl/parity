@@ -1,0 +1,86 @@
+{
+  "key": "credit-default/rf",
+  "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 5000,
+    "rows_answered": 5000,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 5000
+    },
+    "outputs_per_row": 2,
+    "expected_outputs": 2,
+    "rows_moved": 1,
+    "max_abs": 5.551115123125783e-17,
+    "mae": 1.1102230246251566e-20,
+    "mean_shift": -1.1102230246251566e-20,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 651,
+        "alerts_served": 651,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 3642.0,
+        "cost_served": 3642.0,
+        "fn_reference": 681,
+        "fn_served": 681,
+        "fp_reference": 237,
+        "fp_served": 237
+      },
+      "cost": {
+        "threshold": 0.18,
+        "flips": 0,
+        "alerts_reference": 2424,
+        "alerts_served": 2424,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2895.0,
+        "cost_served": 2895.0,
+        "fn_reference": 261,
+        "fn_served": 261,
+        "fp_reference": 1590,
+        "fp_served": 1590
+      },
+      "budget": {
+        "threshold": 0.33,
+        "flips": 0,
+        "alerts_reference": 1158,
+        "alerts_served": 1158,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 3021.0,
+        "cost_served": 3021.0,
+        "fn_reference": 493,
+        "fn_served": 493,
+        "fp_reference": 556,
+        "fp_served": 556
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "credit-default",
+      "model": "rf",
+      "model_uri": "models:/m-72276c26b1454149ab45ee6325289e53",
+      "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+      "method": "proba"
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "key": "creditcard-fraud/rf",
+  "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 56962,
+    "rows_answered": 56962,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 56962
+    },
+    "outputs_per_row": 2,
+    "expected_outputs": 2,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 80,
+        "alerts_served": 80,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 119.0,
+        "cost_served": 119.0,
+        "fn_reference": 23,
+        "fn_served": 23,
+        "fp_reference": 4,
+        "fp_served": 4
+      },
+      "cost": {
+        "threshold": 0.33,
+        "flips": 0,
+        "alerts_reference": 89,
+        "alerts_served": 89,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 104.0,
+        "cost_served": 104.0,
+        "fn_reference": 19,
+        "fn_served": 19,
+        "fp_reference": 9,
+        "fp_served": 9
+      },
+      "budget": {
+        "threshold": 0.27,
+        "flips": 0,
+        "alerts_reference": 94,
+        "alerts_served": 94,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 97.0,
+        "cost_served": 97.0,
+        "fn_reference": 17,
+        "fn_served": 17,
+        "fp_reference": 12,
+        "fp_served": 12
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "creditcard-fraud",
+      "model": "rf",
+      "model_uri": "models:/m-3b33acdd00b04e4c811baaaa9fe746d2",
+      "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+      "method": "proba"
+    }
+  }
+}

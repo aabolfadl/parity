@@ -1,0 +1,86 @@
+{
+  "key": "bank-marketing/rf",
+  "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 5000,
+    "rows_answered": 5000,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 5000
+    },
+    "outputs_per_row": 2,
+    "expected_outputs": 2,
+    "rows_moved": 4,
+    "max_abs": 2.7755575615628914e-17,
+    "mae": 1.6653345369377347e-20,
+    "mean_shift": 5.551115123125783e-21,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 221,
+        "alerts_served": 221,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2390.0,
+        "cost_served": 2390.0,
+        "fn_reference": 457,
+        "fn_served": 457,
+        "fp_reference": 105,
+        "fp_served": 105
+      },
+      "cost": {
+        "threshold": 0.24,
+        "flips": 0,
+        "alerts_reference": 799,
+        "alerts_served": 799,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2182.0,
+        "cost_served": 2182.0,
+        "fn_reference": 326,
+        "fn_served": 326,
+        "fp_reference": 552,
+        "fp_served": 552
+      },
+      "budget": {
+        "threshold": 0.29,
+        "flips": 0,
+        "alerts_reference": 623,
+        "alerts_served": 623,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2198.0,
+        "cost_served": 2198.0,
+        "fn_reference": 358,
+        "fn_served": 358,
+        "fp_reference": 408,
+        "fp_served": 408
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "bank-marketing",
+      "model": "rf",
+      "model_uri": "models:/m-74881622ac9241ac82072c9bd9c41534",
+      "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+      "method": "proba"
+    }
+  }
+}

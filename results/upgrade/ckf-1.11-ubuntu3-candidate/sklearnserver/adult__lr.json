@@ -1,0 +1,86 @@
+{
+  "key": "adult/lr",
+  "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+  "passed": true,
+  "error": null,
+  "report": {
+    "rows": 5000,
+    "rows_answered": 5000,
+    "rows_failed": 0,
+    "statuses": {
+      "200": 5000
+    },
+    "outputs_per_row": 2,
+    "expected_outputs": 2,
+    "rows_moved": 0,
+    "max_abs": 0.0,
+    "mae": 0.0,
+    "mean_shift": 0.0,
+    "operating_points": {
+      "fixed": {
+        "threshold": 0.5,
+        "flips": 0,
+        "alerts_reference": 925,
+        "alerts_served": 925,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2739.0,
+        "cost_served": 2739.0,
+        "fn_reference": 494,
+        "fn_served": 494,
+        "fp_reference": 269,
+        "fp_served": 269
+      },
+      "cost": {
+        "threshold": 0.14735008246184983,
+        "flips": 0,
+        "alerts_reference": 2194,
+        "alerts_served": 2194,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 1686.0,
+        "cost_served": 1686.0,
+        "fn_reference": 107,
+        "fn_served": 107,
+        "fp_reference": 1151,
+        "fp_served": 1151
+      },
+      "budget": {
+        "threshold": 0.3999202744370042,
+        "flips": 0,
+        "alerts_reference": 1200,
+        "alerts_served": 1200,
+        "alerts_added": 0,
+        "alerts_removed": 0,
+        "alert_churn": 0.0,
+        "cost_ratio": 5.0,
+        "cost_reference": 2222.0,
+        "cost_served": 2222.0,
+        "fn_reference": 362,
+        "fn_served": 362,
+        "fp_reference": 412,
+        "fp_served": 412
+      }
+    },
+    "checks": {
+      "smoke": true,
+      "schema": true,
+      "mae": true,
+      "decisions": true
+    },
+    "passed": true,
+    "first_error": null,
+    "rows_changed": 0,
+    "meta": {
+      "dataset": "adult",
+      "model": "lr",
+      "model_uri": "models:/m-b05ea6eaaa044afa891fc92ae227577b",
+      "image": "docker.io/charmedkubeflow/sklearnserver:0.17.0-9379e1b-20260825092919",
+      "method": "proba"
+    }
+  }
+}
