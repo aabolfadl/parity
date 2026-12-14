@@ -64,8 +64,15 @@ def docker_available() -> bool:
     return True
 
 
+def image_present(ref: str) -> bool:
+    """Whether the image is in the local store. For a missing image, ``docker image inspect``
+    exits 1 and still prints ``[]``, so the output alone isn't an answer."""
+    out = docker("image", "inspect", ref, check=False, timeout=60).strip()
+    return bool(out) and bool(json.loads(out))
+
+
 def ensure_image(ref: str, pull: bool) -> None:
-    if docker("image", "inspect", ref, check=False, timeout=60).strip():
+    if image_present(ref):
         return
     if not pull:
         raise DockerError(f"image {ref} is not present locally (pass --pull to fetch it)")
